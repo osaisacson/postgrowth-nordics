@@ -683,7 +683,13 @@
     };
     let ids;
     const cur = typeof center === 'string' ? center : center ? 'p' + center.id : null;
-    if (mode === 'local' && cur) {
+    const lens0 = home() && cur === 'p' + home().id ? mapLenses()[0] : null;
+    if (mode === 'local' && lens0) {
+      // The home page's small graph: the network in the middle with its countries (or other first tags) around it.
+      ids = new Set([cur]);
+      links.length = 0;
+      for (const id of I.tags.keys()) if (id.startsWith('tag:' + lens0.hub + '/')) ids.add(id), links.push({ source: cur, target: id });
+    } else if (mode === 'local' && cur) {
       ids = new Set([cur]);
       for (const l of links) {
         if (l.source === cur) ids.add(l.target);
@@ -730,6 +736,7 @@
     let graph;
     const toggle = iconBtn('global', t('Show the whole graph'), () => {
       S.graphMode = S.graphMode === 'local' ? 'global' : 'local';
+      graph.radial = S.graphMode === 'local' && page && page === home();
       toggle.classList.toggle('on', S.graphMode === 'global');
       toggle.title = S.graphMode === 'local' ? t('Show the whole graph') : t('Show local graph');
       const d = graphData(page, S.graphMode);
@@ -739,7 +746,7 @@
     card.append(tools, canvas);
     requestAnimationFrame(() => {
       const d = graphData(page, S.graphMode);
-      graph = new PGSGraph(canvas, { ...d, onClick: openNode });
+      graph = new PGSGraph(canvas, { ...d, radial: S.graphMode === 'local' && page && page === home(), onClick: openNode });
     });
     return card;
   }
@@ -1803,6 +1810,7 @@
               lens = l;
               e.currentTarget.parentNode.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
               const d = graphData(centre, 'global', lens);
+              graph.radial = lens === lenses[0];
               graph.setData(d.nodes, d.links, d.current);
             } }, l.label)
           )
@@ -1812,7 +1820,7 @@
     inner.append(card);
     requestAnimationFrame(() => {
       const d = graphData(centre, 'global', lens);
-      graph = new PGSGraph(canvas, { ...d, labelZoom: 0.4, onClick: openNode });
+      graph = new PGSGraph(canvas, { ...d, labelZoom: 0.4, radial: !lens || lens === lenses[0], onClick: openNode });
     });
   }
 

@@ -13,6 +13,9 @@
       this.alpha = 1;
       this.running = false;
       this.labelZoom = opts.labelZoom || 0.55;
+      // radial: the current node is pinned in the middle and everything else settles in rings by how
+      // many steps away it is (the full map's "by location" view: network, countries, nodes, people).
+      this.radial = !!opts.radial;
       this.bindEvents();
       this.ro = new ResizeObserver(() => this.resize());
       this.ro.observe(canvas.parentElement);
@@ -36,6 +39,36 @@
       });
       const byId = new Map(this.nodes.map((n) => [n.id, n]));
       this.links = links.map((l) => ({ source: byId.get(l.source), target: byId.get(l.target) })).filter((l) => l.source && l.target);
+      // Steps from the centre (breadth-first), for the radial layout.
+      this.depth = new Map();
+      const centre = byId.get(current);
+      if (this.radial && centre) {
+        const adj = new Map(this.nodes.map((n) => [n.id, []]));
+        for (const l of this.links) adj.get(l.source.id).push(l.target.id), adj.get(l.target.id).push(l.source.id);
+        this.depth.set(centre.id, 0);
+        const queue = [centre.id];
+        while (queue.length) {
+          const id = queue.shift();
+          for (const nb of adj.get(id)) if (!this.depth.has(nb)) this.depth.set(nb, this.depth.get(id) + 1), queue.push(nb);
+        }
+        const maxD = Math.max(1, ...this.depth.values());
+        for (const n of this.nodes) if (!this.depth.has(n.id)) this.depth.set(n.id, maxD + 1);
+        // Start each node on its ring, spread around, so the layout untangles quickly.
+        const rings = new Map();
+        for (const n of this.nodes) {
+          const d = this.depth.get(n.id);
+          if (!rings.has(d)) rings.set(d, []);
+          rings.get(d).push(n);
+        }
+        for (const [d, list] of rings)
+          list.forEach((n, i) => {
+            if (old.has(n.id)) return;
+            const a = (i / list.length) * Math.PI * 2 + d * 0.7;
+            n.x = Math.cos(a) * d * this.ring;
+            n.y = Math.sin(a) * d * this.ring;
+          });
+        centre.x = centre.y = 0;
+      }
       this.degree = new Map();
       this.neighbors = new Map(this.nodes.map((n) => [n.id, new Set()]));
       for (const l of this.links) {
@@ -47,6 +80,10 @@
       this.t = { x: 0, y: 0, k: 1 };
       this.userMoved = false;
       this.reheat(1);
+    }
+
+    get ring() {
+      return 130;
     }
 
     radius(n) {
@@ -99,11 +136,30 @@
           let dx = q.x - p.x, dy = q.y - p.y;
           let d2 = dx * dx + dy * dy;
           if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.5; }
-          if (d2 > 160000) continue;
-          const f = (-1500 * a) / d2;
+          if (d2 > 250000) continue;
+          const f = ((this.radial ? -2600 : -1800) * a) / d2;
           const d = Math.sqrt(d2);
           const fx = (dx / d) * f, fy = (dy / d) * f;
           p.vx += fx; p.vy += fy; q.vx -= fx; q.vy -= fy;
+        }
+      }
+      // keep labels from overlapping: each node owns a box as wide as its label
+      const lw = (n) => Math.min(150, 14 + String(n.label || '').length * 5.6);
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const p = nodes[i], q = nodes[j];
+          const dx = q.x - p.x, dy = q.y - p.y;
+          const ox = (lw(p) + lw(q)) / 2 - Math.abs(dx);
+          const oy = 30 - Math.abs(dy);
+          if (ox <= 0 || oy <= 0) continue;
+          const push = 0.25 * Math.max(a, 0.2);
+          if (oy < ox) {
+            const m = (dy >= 0 ? 1 : -1) * oy * push;
+            p.vy -= m; q.vy += m;
+          } else {
+            const m = (dx >= 0 ? 1 : -1) * ox * push;
+            p.vx -= m; q.vx += m;
+          }
         }
       }
       // springs
@@ -111,13 +167,22 @@
         const p = l.source, q = l.target;
         const dx = q.x - p.x, dy = q.y - p.y;
         const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        const f = ((d - 90) / d) * 0.06 * a;
+        const f = ((d - (this.radial ? 110 : 95)) / d) * (this.radial ? 0.03 : 0.06) * a;
         p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f;
       }
-      // gravity + integrate
+      // gravity (or, in radial mode, a pull towards the node's ring) + integrate
       for (const n of nodes) {
-        n.vx -= n.x * 0.012 * a;
-        n.vy -= n.y * 0.012 * a;
+        if (this.radial && this.depth.has(n.id)) {
+          const d = this.depth.get(n.id);
+          if (d === 0 && n !== this.drag) { n.x = n.y = n.vx = n.vy = 0; continue; }
+          const r = Math.sqrt(n.x * n.x + n.y * n.y) || 1;
+          const k = ((d * this.ring - r) / r) * 0.12 * a;
+          n.vx += n.x * k;
+          n.vy += n.y * k;
+        } else {
+          n.vx -= n.x * 0.012 * a;
+          n.vy -= n.y * 0.012 * a;
+        }
         if (n === this.drag) { n.vx = n.vy = 0; continue; }
         n.vx *= 0.6; n.vy *= 0.6;
         n.x += n.vx; n.y += n.vy;
