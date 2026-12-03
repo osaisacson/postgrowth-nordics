@@ -36,7 +36,7 @@ tables = [
       col('topics', 'Topics', 'tags', list=True),
       col('connections', 'Network members', 'link', link_to=3, hint='Names from People, separated with commas.'),
       col('comments', 'Comments', 'long'),
-    ], 'title': 'reference', 'groups': ['', 'topics'], 'add_label': 'Add a reading…',
+    ], 'title': 'reference', 'groups': ['', 'topics'], 'add_label': 'Add to the library',
   }, 'Library', ['Reference', 'Title', 'Citation', 'Url', 'Topics', 'Connections to PGN (eg member authors)', 'Comments']),
   (2, 'Nodes', {
     'columns': [
@@ -44,18 +44,18 @@ tables = [
       col('country', 'Country', 'tags', list=True),
       col('url', 'Website', 'url'),
       col('description', 'Description', 'long'),
-    ], 'title': 'name', 'groups': ['country', ''], 'add_label': 'Add a node…',
+    ], 'title': 'name', 'groups': ['country', ''], 'add_label': 'Add nodes',
   }, 'Nodes', ['Name', 'Country', 'Url', 'Description']),
   (3, 'People', {
     'columns': [
       col('name', 'Name', list=True, required=True),
-      col('country', 'Country', 'tags', list=True),
+      col('country', 'Country', 'tags', list=True, map_label='By location'),
       col('affiliations', 'Affiliations', 'link', list=True, link_to=2),
-      col('topics', 'Topics', 'tags', list=True),
+      col('topics', 'Topics', 'tags', list=True, map_label='By topic'),
       col('email', 'Email', 'email', list=True),
       col('links', 'Links', 'url'),
       col('description', 'Description', 'long'),
-    ], 'title': 'name', 'groups': ['country', 'affiliations', 'topics', ''], 'add_label': 'Add yourself…',
+    ], 'title': 'name', 'groups': ['country', 'affiliations', 'topics', ''], 'add_label': 'Add yourself',
   }, 'People', ['Name', 'Country', 'Affiliations', 'Topics', 'Email', 'Links', 'Description']),
 ]
 

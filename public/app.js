@@ -636,7 +636,27 @@
   const tableColor = (sec) => TABLE_COLORS[Math.max(0, tables().indexOf(sec)) % TABLE_COLORS.length];
 
   // `center` is a page object, or a node id ('r12' for a row, 'tag:topics/energy' for a tag).
-  function graphData(center, mode) {
+  // Ways to look at the full map: one per tag column (e.g. Country, Topics). Each shows only its own
+  // tags. Links between rows show where the linked table has that tag column too, and written pages
+  // (like the home page) only in the first way. Tag columns found in more of the tables that others link to come first.
+  function mapLenses() {
+    const lenses = new Map();
+    const linkedTo = new Set();
+    for (const sec of tables()) for (const c of cols(sec)) if (c.type === 'link' && c.link_to) linkedTo.add(c.link_to);
+    for (const sec of tables())
+      for (const c of cols(sec)) {
+        if (c.type !== 'tags' || (c.hidden && !S.site.admin)) continue;
+        const hub = slugText(c.label);
+        const l = lenses.get(hub) || { hub, label: '', secs: new Set(), rank: 0 };
+        if (!l.label || c.map_label) l.label = c.map_label || t('By {name}', { name: c.label.toLowerCase() });
+        l.secs.add(sec.id);
+        if (linkedTo.has(sec.id) && !l.secs.has('x' + sec.id)) l.rank -= 1; // tables others link to (like places) first
+        lenses.set(hub, l);
+      }
+    return [...lenses.values()].sort((a, b) => a.rank - b.rank);
+  }
+
+  function graphData(center, mode, lens) {
     const { out, ghosts } = linkIndex();
     const I = idx();
     const links = [];
@@ -661,6 +681,19 @@
         if (l.source === cur) ids.add(l.target);
         if (l.target === cur) ids.add(l.source);
       }
+    } else if (lens) {
+      const first = mapLenses()[0]?.hub === lens.hub;
+      const keep = links.filter((l) => {
+        const a = l.source, b = l.target;
+        if (b.startsWith('tag:')) return b.startsWith('tag:' + lens.hub + '/');
+        if (a.startsWith('r') && b.startsWith('r')) return lens.secs.has(entryById(b)?.sec.id);
+        return first; // links from written pages
+      });
+      ids = new Set();
+      if (first) for (const p of pages()) ids.add('p' + p.id);
+      for (const e of I.entries.values()) if (!e.pending && lens.secs.has(e.sec.id)) ids.add(e.id);
+      for (const l of keep) ids.add(l.source), ids.add(l.target);
+      for (const id of [...ids]) if (id.startsWith('tag:') && !id.startsWith('tag:' + lens.hub + '/')) ids.delete(id);
     } else {
       ids = new Set([...pages().map((p) => 'p' + p.id), ...ghosts.keys(), ...[...I.entries.values()].filter((e) => !e.pending).map((e) => e.id), ...I.tags.keys()]);
     }
@@ -702,23 +735,45 @@
     const canvas = el('canvas');
     let graph;
     let mode = 'global';
+    const lenses = mapLenses();
+    let lens = lenses.length > 1 ? lenses[0] : null;
+    const redraw = () => {
+      const d = graphData(page, mode, mode === 'global' ? lens : null);
+      graph.setData(d.nodes, d.links, d.current);
+    };
+    const lensBar =
+      lenses.length > 1
+        ? el(
+            'div',
+            { class: 'segmented map-lens', role: 'group' },
+            lenses.map((l) =>
+              el('button', { type: 'button', 'aria-pressed': String(l === lens), onclick: (e) => {
+                lens = l;
+                mode = 'global';
+                toggle.classList.add('on');
+                lensBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+                redraw();
+              } }, l.label)
+            )
+          )
+        : null;
     const toggle = iconBtn('global', t('Show local graph'), () => {
       mode = mode === 'local' ? 'global' : 'local';
       toggle.classList.toggle('on', mode === 'global');
-      const d = graphData(page, mode);
-      graph.setData(d.nodes, d.links, d.current);
+      if (lensBar) lensBar.hidden = mode !== 'global';
+      redraw();
     }, 'on');
     const close = () => {
       modal.remove();
       document.removeEventListener('keydown', onKey);
     };
     const onKey = (e) => e.key === 'Escape' && close();
-    card.append(el('div', { class: 'graph-tools' }, toggle, iconBtn('close', t('Close'), close)), canvas);
+    card.append(el('div', { class: 'graph-tools' }, toggle, iconBtn('close', t('Close'), close)), lensBar, canvas);
     const modal = el('div', { class: 'graph-modal', onclick: (e) => e.target === modal && close() }, card);
     document.body.append(modal);
     document.addEventListener('keydown', onKey);
     requestAnimationFrame(() => {
-      const d = graphData(page, mode);
+      const d = graphData(page, mode, lens);
       graph = new PGSGraph(canvas, {
         ...d,
         labelZoom: 0.4,
@@ -1719,7 +1774,6 @@
   const isSheet = () => new URLSearchParams(location.search).has('sheet');
   const caret = '<path d="m6 9 6 6 6-6"/>';
   ICON.grid = '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M9.5 4.5v15"/>';
-  ICON.list = '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>';
 
   async function saveConfig(sec, change) {
     const cfg = JSON.parse(JSON.stringify(sec.config));
@@ -1750,13 +1804,22 @@
     tools.append(
       sheet
         ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
-        : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + '?sheet' }, svg(ICON.grid, 'width="15" height="15"'), admin || cfg.public_edit ? t('Edit as sheet') : cfg.public_add ? t('Add in the sheet') : t('Open as sheet'))
+        : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + '?sheet' }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
     );
+    if (admin && !sheet)
+      tools.append(
+        iconBtn('edit', t('Change the button text'), async () => {
+          const v = await dialog({ title: t('Button text'), text: t('The button opens the sheet, where people add and edit rows. The empty row at the bottom of the sheet uses the same text.'), input: { value: addLabel(sec) }, confirm: t('Save') });
+          if (v != null) await saveConfig(sec, (x) => (x.add_label = v.trim()));
+        })
+      );
     if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Table settings'), 'aria-label': t('Table settings'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
     head.append(tools);
     inner.append(head);
     if (cfg.intro && !sheet) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
   }
+
+  const addLabel = (sec) => (sec.config.add_label || '').replace(/[.…]+$/, '') || (sec.config.public_add || S.site.admin ? t('Add to {table}', { table: sec.name }) : t('Open as sheet'));
 
   function renderTable(inner, sec) {
     if (isSheet()) return renderSheet(inner, sec);
@@ -1821,8 +1884,6 @@
       );
     const box = el('div', { class: 'groups' });
     inner.append(box);
-    if (cfg.public_add && !admin)
-      inner.append(el('p', { class: 'add-line' }, el('a', { href: secUrl(sec) + '?sheet' }, svg(ICON.plus, 'width="13" height="13"'), cfg.add_label || t('Add a row…'))));
 
     const th = (c) => {
       const cell = el('th', { scope: 'col' }, el('span', {}, c.label));
@@ -1963,6 +2024,17 @@
         },
       })),
       '-',
+      ...(c.type === 'tags'
+        ? [
+            {
+              text: t('Name of its view in the full map…'),
+              run: async () => {
+                const v = await dialog({ title: t('Name in the full map'), text: t('The full map can be shown one tag column at a time. This is the name of the button for this column.'), input: { value: c.map_label || t('By {name}', { name: c.label.toLowerCase() }) }, confirm: t('Save') });
+                if (v) await edit((col) => (col.map_label = v));
+              },
+            },
+          ]
+        : []),
       { text: t('Required'), check: !!c.required, run: () => edit((col) => (col.required = !c.required)) },
       { text: t('Private (only admins can see it)'), check: !!c.hidden, run: () => edit((col) => (col.hidden = !c.hidden)) },
       '-',
@@ -2123,7 +2195,7 @@
     const newRow = () => {
       const tr = el('tr', { class: 'row-new', 'data-row': 'new' });
       tr.append(el('td', { class: 'rownum' }, svg(ICON.plus, 'width="12" height="12"')));
-      gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', true, i === 0 ? cfg.add_label || t('Add a row…') : ''))));
+      gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', true, i === 0 ? addLabel(sec) + '…' : ''))));
       if (canEdit || admin) tr.append(el('td', { class: 'row-tail' }));
       watchRow(tr, null);
       return tr;

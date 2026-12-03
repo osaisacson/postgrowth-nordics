@@ -544,3 +544,5 @@ table.sheet .add-col { all: revert; border: 1px dashed var(--border); background
 .add-line a { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); text-decoration: none; }
 .add-line a:hover { text-decoration: underline; }
 .menu .label { white-space: nowrap; }
+.map-lens { position: absolute; top: 8px; left: 8px; z-index: 2; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.map-lens[hidden] { display: none; }
