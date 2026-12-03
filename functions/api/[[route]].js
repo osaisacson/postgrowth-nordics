@@ -668,6 +668,8 @@ function cleanConfig(c) {
     approval: !!c.approval,
     intro: String(c.intro || '').slice(0, 2000),
     add_label: String(c.add_label || '').slice(0, 80),
+    search_placeholder: String(c.search_placeholder || '').slice(0, 80),
+    layout: c.layout === 'list' ? 'list' : 'table',
     views,
   };
 }

@@ -326,6 +326,7 @@
     if (path === 'admin') return { admin: true };
     if (path === 'admin/reset') return { reset: true };
     if (!path) return { page: home() };
+    if (path === 'map') return { map: true };
     const pg = pages().find((p) => p.slug === path) || pages().find((p) => p.slug.toLowerCase() === path.toLowerCase());
     if (pg) return { page: pg };
     const [a, b, c] = path.split('/');
@@ -400,10 +401,10 @@
       return renderLogin();
     }
     const page = route.page;
-    const heading = page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
+    const heading = route.map ? t('Full map') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
     document.title = heading ? `${heading} - ${S.site.title}` : S.site.title;
     const editing = page && S.editing === page.id && S.site.admin;
-    const wide = !!(route.table || route.hub);
+    const wide = !!(route.table || route.hub || route.map);
 
     const layout = el('div', { class: 'layout' + (editing ? ' editing' : '') + (wide ? ' wide' : '') });
     const topbar = el(
@@ -420,7 +421,9 @@
     const right = el('aside', { class: 'right' });
     layout.append(center, right);
 
-    if (route.table) {
+    if (route.map) {
+      renderMap(inner);
+    } else if (route.table) {
       renderTable(inner, route.table);
     } else if (route.entry) {
       renderEntry(inner, right, route.entry);
@@ -445,8 +448,11 @@
     const left = el('aside', { class: 'left' });
     left.append(el('a', { class: 'site-title', href: '/' }, S.site.title));
     if (S.site.settings && S.site.settings.tagline) left.append(el('div', { class: 'tagline' }, S.site.settings.tagline));
+    left.append(siteSearch());
     const nav = el('nav', { class: 'nav', 'aria-label': t('Sections') });
     const admin = S.site.admin;
+    const h = home();
+    if (h) nav.append(el('div', { class: 'nav-section' }, el('div', { class: 'nav-row' }, el('a', { class: 'nav-table' + (page && page.id === h.id ? ' active' : ''), href: '/' }, h.title))));
 
     for (const sec of sections()) {
       if (sec.kind === 'table') {
@@ -518,6 +524,7 @@
       const prow = el('div', { class: 'nav-row' }, el('a', { class: 'nav-page' + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p), style: { paddingLeft: '6px' } }, p.title));
       nav.append(prow);
     }
+    nav.append(el('div', { class: 'nav-section nav-extra' }, el('div', { class: 'nav-row' }, el('a', { class: 'nav-table' + (route.map ? ' active' : ''), href: '/map' }, t('Full map')))));
     left.append(nav);
 
     if (admin) {
@@ -666,7 +673,8 @@
       if (id.startsWith('g:')) return ghosts.get(id);
       if (id.startsWith('tag:')) return I.tags.get(id)?.value || id;
       if (id.startsWith('r')) return entryById(id)?.title || id;
-      return pages().find((p) => 'p' + p.id === id)?.title || id;
+      const p = pages().find((p) => 'p' + p.id === id);
+      return p ? (p.is_home ? S.site.title : p.title) : id;
     };
     const color = (id) => {
       if (id.startsWith('tag:')) return '#a8d5b5';
@@ -685,10 +693,15 @@
       const first = mapLenses()[0]?.hub === lens.hub;
       const keep = links.filter((l) => {
         const a = l.source, b = l.target;
+        if (b.startsWith('g:')) return false; // [[links]] to table names, not real pages
         if (b.startsWith('tag:')) return b.startsWith('tag:' + lens.hub + '/');
         if (a.startsWith('r') && b.startsWith('r')) return lens.secs.has(entryById(b)?.sec.id);
         return first; // links from written pages
       });
+      // In the first view the home page is the centre, linked to each of its tags (e.g. every country).
+      if (first && home()) for (const id of I.tags.keys()) if (id.startsWith('tag:' + lens.hub + '/')) keep.push({ source: 'p' + home().id, target: id });
+      links.length = 0;
+      links.push(...keep);
       ids = new Set();
       if (first) for (const p of pages()) ids.add('p' + p.id);
       for (const e of I.entries.values()) if (!e.pending && lens.secs.has(e.sec.id)) ids.add(e.id);
@@ -722,7 +735,7 @@
       const d = graphData(page, S.graphMode);
       graph.setData(d.nodes, d.links, d.current);
     }, S.graphMode === 'global' ? 'on' : '');
-    const tools = el('div', { class: 'graph-tools' }, toggle, iconBtn('expand', t('Enlarge the graph'), () => openGraphModal(page)));
+    const tools = el('div', { class: 'graph-tools' }, toggle, iconBtn('expand', t('Full map'), () => navigate('/map')));
     card.append(tools, canvas);
     requestAnimationFrame(() => {
       const d = graphData(page, S.graphMode);
@@ -1768,6 +1781,83 @@
       .map(([k, es]) => [k, es.sort(byTitle)]);
   }
 
+  // ---------- the full map page (/map) and the site search in the menu
+  function renderMap(inner) {
+    inner.append(
+      el('h1', { class: 'page-title' }, t('Full map')),
+      el('p', { class: 'lead' }, t('Everything in the network and how it connects. Drag to move, scroll or pinch to zoom, click to open.'))
+    );
+    const lenses = mapLenses();
+    let lens = lenses.length > 1 ? lenses[0] : null;
+    const card = el('div', { class: 'graph-card map-card' });
+    const canvas = el('canvas', { 'aria-label': t('Full map'), role: 'img' });
+    let graph;
+    const centre = home() ? 'p' + home().id : null;
+    if (lenses.length > 1)
+      inner.append(
+        el(
+          'div',
+          { class: 'segmented map-switch', role: 'group' },
+          lenses.map((l) =>
+            el('button', { type: 'button', 'aria-pressed': String(l === lens), onclick: (e) => {
+              lens = l;
+              e.currentTarget.parentNode.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+              const d = graphData(centre, 'global', lens);
+              graph.setData(d.nodes, d.links, d.current);
+            } }, l.label)
+          )
+        )
+      );
+    card.append(canvas);
+    inner.append(card);
+    requestAnimationFrame(() => {
+      const d = graphData(centre, 'global', lens);
+      graph = new PGSGraph(canvas, { ...d, labelZoom: 0.4, onClick: openNode });
+    });
+  }
+
+  function siteSearch() {
+    const wrap = el('div', { class: 'site-search' });
+    const input = el('input', { type: 'search', class: 'site-search-input', placeholder: t('Search…'), 'aria-label': t('Search the site') });
+    const list = el('ul', { class: 'search-results', hidden: true });
+    let hits = [];
+    const run = () => {
+      const q = norm(input.value);
+      if (!q) {
+        list.hidden = true;
+        return;
+      }
+      const words = q.split(' ');
+      const match = (txt) => words.every((w) => norm(txt).includes(w));
+      hits = [
+        ...pages().filter((p) => match(p.title + ' ' + p.content)).map((p) => ({ title: p.title, sub: '', url: pageUrl(p) })),
+        ...[...idx().entries.values()].filter((e) => !e.pending && match(visibleCols(e.sec).map((c) => e.row.data[c.key] || '').join(' '))).map((e) => ({ title: e.title, sub: e.sec.name, url: e.url })),
+        ...[...idx().tags.values()].filter((x) => match(x.value)).map((x) => ({ title: x.value, sub: x.hubLabel, url: x.url })),
+      ].slice(0, 10);
+      list.replaceChildren(
+        ...(hits.length
+          ? hits.map((h) => el('li', {}, el('a', { href: h.url, onclick: () => (input.value = '') }, h.title), h.sub ? el('span', { class: 'muted' }, ' · ' + h.sub) : null))
+          : [el('li', { class: 'muted' }, t('Nothing found'))])
+      );
+      list.hidden = false;
+    };
+    input.addEventListener('input', run);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && hits[0]) {
+        input.value = '';
+        list.hidden = true;
+        navigate(hits[0].url);
+      }
+      if (e.key === 'Escape') {
+        input.value = '';
+        list.hidden = true;
+      }
+    });
+    input.addEventListener('blur', () => setTimeout(() => (list.hidden = true), 200));
+    wrap.append(input, list);
+    return wrap;
+  }
+
   // ---------- tables: a styled view (default) and an editable sheet (?sheet)
   // Both share one list of columns: adding, renaming or moving a column in the sheet changes the view too.
   // Hiding a column only affects the view, and is remembered separately for each group button.
@@ -1831,7 +1921,7 @@
     if (st.group >= groups.length) st.group = 0;
     const groupKey = groups[st.group] || '';
     const hidden = hiddenIn(sec, groupKey);
-    let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key) && c.key !== groupKey);
+    let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key));
     if (!shownCols.length && cols(sec).length) shownCols = [colOf(sec, cfg.title) || cols(sec)[0]];
     tableHead(inner, sec, false);
 
@@ -1854,7 +1944,7 @@
     }
 
     const live = all.filter((e) => !e.pending);
-    const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
+    const search = el('input', { class: 'table-search', type: 'search', placeholder: cfg.search_placeholder || t('Search…'), value: st.query, 'aria-label': t('Search') });
     inner.append(search);
     if (groups.length > 1)
       inner.append(
@@ -1870,7 +1960,7 @@
         )
       );
     // Admins: columns hidden in this view, one click to show them again.
-    const hiddenCols = admin ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey) : [];
+    const hiddenCols = admin ? visibleCols(sec).filter((c) => hidden.has(c.key)) : [];
     if (hiddenCols.length)
       inner.append(
         el(
@@ -1897,6 +1987,10 @@
       if (!shown.length) return box.append(el('p', { class: 'muted' }, live.length ? t('Nothing matches that search.') : t('Nothing here yet.')));
       for (const [name, es] of groupEntries(sec, shown, groupKey)) {
         if (name) box.append(el('h2', { class: 'group-title' }, name));
+        if (cfg.layout === 'list') {
+          box.append(el('ul', { class: 'plain-list' }, es.map((e) => el('li', { 'data-href': e.url }, el('a', { class: 'row-link', href: e.url }, e.title)))));
+          continue;
+        }
         box.append(
           el(
             'div',
@@ -2322,7 +2416,7 @@
       );
     }
     head.append(tools);
-    inner.append(el('p', { class: 'crumb' }, el('a', { href: secUrl(sec) }, sec.name)), head);
+    inner.append(head);
     if (e.pending) inner.append(el('p', { class: 'notice' }, t('This row is waiting for an admin to approve it. Only admins can see it.')));
 
     const props = el('dl', { class: 'props' });
@@ -2514,6 +2608,14 @@
     const all = sections();
     showMenu(anchor, [
       { text: t('Table settings…'), run: () => tableSettings(sec) },
+      { text: t('Show as a plain list'), check: sec.config.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
+      {
+        text: t('Search box text…'),
+        run: async () => {
+          const v = await dialog({ title: t('Search box text'), input: { value: sec.config.search_placeholder || t('Search…') }, confirm: t('Save') });
+          if (v) await saveConfig(sec, (x) => (x.search_placeholder = v));
+        },
+      },
       { text: t('Change log…'), run: () => changeLog(sec) },
       '-',
       { text: t('Import CSV…'), run: () => importCsv(sec) },

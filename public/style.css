@@ -546,3 +546,31 @@ table.sheet .add-col { all: revert; border: 1px dashed var(--border); background
 .menu .label { white-space: nowrap; }
 .map-lens { position: absolute; top: 8px; left: 8px; z-index: 2; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 .map-lens[hidden] { display: none; }
+
+/* ---------- menu and pages in the style of the original postgrowthnordics.org ---------- */
+.site-title { font-family: var(--serif); font-weight: 400; font-size: 1.15rem; line-height: 1.2; margin-bottom: 28px; }
+.site-search { position: relative; margin: 0 0 28px; }
+.site-search-input { width: 100%; padding: 7px 12px; font: inherit; font-size: .9rem; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.site-search-input:focus { outline: none; border-color: var(--accent); }
+.search-results { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; list-style: none; margin: 0; padding: 6px 0; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.08); font-size: .9rem; }
+.search-results li { padding: 4px 12px; line-height: 1.35; }
+.search-results a { text-decoration: none; }
+.nav-table { font-family: var(--serif); font-weight: 400; font-size: .98rem; padding: 3px 10px; border-radius: 0; }
+.nav-table:hover { background: none; color: var(--accent); }
+.nav-table.active { background: none; color: var(--accent); }
+.nav-section { margin-bottom: 0; }
+.nav-extra { margin-top: 18px; }
+.nav-extra .nav-table { font-size: .9rem; color: var(--text-muted); }
+.nav-extra .nav-table.active { color: var(--accent); }
+.lead { color: var(--text-muted); margin: -12px 0 16px; }
+.map-switch { margin: 0 0 12px; }
+.map-card { height: calc(100vh - 260px); min-height: 420px; }
+.plain-list li[data-href] { cursor: pointer; }
+.plain-list .row-link { font-weight: 400; }
+.props dt::after { content: ":"; }
+.nav > .nav-section > .nav-row:hover { background: none; }
+.nav > .nav-section > .nav-row { min-height: 28px; }
+table.data td a:not(.pill) { text-decoration: none; }
+table.data td a:not(.pill):hover { text-decoration: underline; }
+table.data td a:not(.pill) { color: var(--text); }
+table.data td a:not(.pill):hover { color: var(--accent); }
