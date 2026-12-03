@@ -1,0 +1,10 @@
+# Cloudflare settings. When you copy this template, change `name`, `database_name`
+# and `database_id` to your own (see README.md, step 3).
+name = "postgrowthnordics"
+pages_build_output_dir = "public"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "postgrowthnordics"
+database_id = "b5aa209f-8861-4da5-a87e-26cea874d178"

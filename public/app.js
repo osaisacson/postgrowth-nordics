@@ -1,0 +1,2442 @@
+/* The public site and the admin editor. Plain JS, no build step.
+   Texts are written in English and translated with t() (see i18n.js). */
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- state
+  const S = {
+    site: window.__SITE__ || null,
+    editing: null, // page id being edited
+    dirty: false,
+    openSections: loadOpen(),
+    graphMode: 'local',
+  };
+  const app = document.getElementById('app');
+  window.t = (k, v) => t(k, v);
+
+  // Translate an English UI text into the site's language (Settings → Language).
+  function t(key, vars) {
+    const lang = (S.site && S.site.lang) || 'en';
+    let s = (lang !== 'en' && window.I18N && window.I18N[lang] && window.I18N[lang][key]) || key;
+    if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? String(vars[k]) : m));
+    return s;
+  }
+
+  // ---------------------------------------------------------------- utils
+  function el(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    if (attrs)
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') n.className = v;
+        else if (k === 'html') n.innerHTML = v;
+        else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+        else if (k === 'style' && typeof v === 'object') Object.assign(n.style, v);
+        else n.setAttribute(k, v === true ? '' : v);
+      }
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+    return n;
+  }
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const norm = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const svg = (paths, extra = '') =>
+    el('span', { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${paths}</svg>`, style: { display: 'inline-flex' } });
+  const ICON = {
+    chev: '<path d="m9 6 6 6-6 6"/>',
+    dots: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    expand: '<path d="M7 17 17 7"/><path d="M8 7h9v9"/>',
+    global: '<circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.2"/><path d="M7.6 7.6 10.6 16M16.4 7.6 13.4 16M8.2 6h7.6"/>',
+    close: '<path d="M18 6 6 18M6 6l12 12"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+    quote: '<path d="M3 21c3 0 7-1 7-8V5H3v7h4c0 3-1 5-4 5"/><path d="M14 21c3 0 7-1 7-8V5h-7v7h4c0 3-1 5-4 5"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    hr: '<path d="M3 12h18"/>',
+  };
+  function iconBtn(icon, title, onclick, cls = '') {
+    return el('button', { class: 'icon-btn ' + cls, type: 'button', title, 'aria-label': title, onclick }, svg(ICON[icon]));
+  }
+  function loadOpen() {
+    try { return new Set(JSON.parse(localStorage.getItem('site-open') || '[]')); } catch { return new Set(); }
+  }
+  function saveOpen() {
+    try { localStorage.setItem('site-open', JSON.stringify([...S.openSections])); } catch {}
+  }
+  function toast(msg, err) {
+    const t = el('div', { class: 'toast' + (err ? ' err' : '') }, msg);
+    document.body.append(t);
+    setTimeout(() => t.remove(), err ? 4500 : 2200);
+  }
+
+  async function api(path, opts = {}) {
+    const init = { method: opts.method || 'GET', headers: { 'X-Site': '1' }, credentials: 'same-origin' };
+    if (opts.form) init.body = opts.form;
+    else if (opts.body !== undefined) {
+      init.body = JSON.stringify(opts.body);
+      init.headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch('/api/' + path, init);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || t('Something went wrong ({n})', { n: res.status }));
+    return data;
+  }
+  async function reload() {
+    S.site = await api('site');
+  }
+
+  // ---------------------------------------------------------------- lookups
+  const pages = () => S.site.pages;
+  const sections = () => S.site.sections;
+  const home = () => pages().find((p) => p.is_home) || pages()[0];
+  const pageUrl = (p) => (p.is_home ? '/' : '/' + encodeURIComponent(p.slug).replace(/%2F/g, '/'));
+  function byName(name) {
+    const n = norm(name);
+    return pages().find((p) => norm(p.title) === n) || pages().find((p) => norm(p.slug) === n) || null;
+  }
+  const pageSections = () => sections().filter((s) => s.kind !== 'table');
+  const tables = () => sections().filter((s) => s.kind === 'table');
+  const secUrl = (s) => '/' + encodeURIComponent(s.slug || '');
+  const slugText = (s) =>
+    String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ø/g, 'o').replace(/æ/g, 'ae').replace(/ß/g, 'ss')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
+  const splitList = (s) => String(s || '').split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+
+  // Index of table rows ("entries"), shared tags and the links between them. Rebuilt whenever the site data is reloaded.
+  let IDX = null;
+  let IDX_FOR = null;
+  function idx() {
+    if (IDX && IDX_FOR === S.site) return IDX;
+    const entries = new Map(); // row id -> entry
+    const bySec = new Map(); // section id -> entries in row order
+    const byTitle = new Map(); // normalized title -> first live entry
+    const tags = new Map(); // 'tag:<hub>/<value>' -> tag
+    const links = []; // [from node id, to node id]
+    for (const sec of tables()) bySec.set(sec.id, []);
+    for (const r of S.site.rows || []) {
+      const sec = bySec.has(r.section_id) ? sections().find((s) => s.id === r.section_id) : null;
+      if (!sec) continue;
+      const title = (r.data[sec.config.title] || '').trim();
+      if (!title) continue;
+      const list = bySec.get(sec.id);
+      const base = slugText(title);
+      let slug = base;
+      for (let n = 2; list.some((e) => e.slug === slug); n++) slug = base + '-' + n;
+      const e = { id: 'r' + r.id, row: r, sec, title, slug, url: secUrl(sec) + '/' + slug, pending: r.status === 'pending' };
+      list.push(e);
+      entries.set(r.id, e);
+      if (!e.pending && !byTitle.has(norm(title))) byTitle.set(norm(title), e);
+    }
+    for (const e of entries.values()) {
+      if (e.pending) continue;
+      for (const col of e.sec.config.columns || []) {
+        const v = e.row.data[col.key];
+        if (!v) continue;
+        if (col.type === 'tags')
+          for (const val of splitList(v)) {
+            const hub = slugText(col.label);
+            const id = 'tag:' + hub + '/' + slugText(val);
+            if (!tags.has(id)) tags.set(id, { id, hub, hubLabel: col.label, value: val, url: '/tags/' + hub + '/' + slugText(val), entries: new Set() });
+            tags.get(id).entries.add(e.id);
+            links.push([e.id, id]);
+          }
+        if (col.type === 'link')
+          for (const val of splitList(v)) {
+            const target = (bySec.get(col.link_to) || []).find((x) => !x.pending && norm(x.title) === norm(val));
+            if (target && target !== e) links.push([e.id, target.id]);
+          }
+      }
+    }
+    IDX = { entries, bySec, byTitle, tags, links };
+    IDX_FOR = S.site;
+    return IDX;
+  }
+  const entryByName = (name) => idx().byTitle.get(norm(name)) || null;
+  const entryById = (id) => (String(id).startsWith('r') ? idx().entries.get(parseInt(String(id).slice(1), 10)) : null);
+  const hasFile = (name) => S.site.files.some((f) => norm(f) === norm(name));
+  const fileUrl = (name) => '/files/' + encodeURIComponent(S.site.files.find((f) => norm(f) === norm(name)) || name);
+  const isFileName = (name) => /\.(png|jpe?g|gif|webp|svg|bmp|avif|pdf|mp4|webm|mp3|m4a|wav|ogg)$/i.test(name);
+  const isImage = (name) => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name);
+
+  function parseTarget(inner) {
+    let [target, ...rest] = inner.split('|');
+    const alias = rest.join('|').trim();
+    let anchor = '';
+    const hashAt = target.indexOf('#');
+    if (hashAt >= 0) {
+      anchor = target.slice(hashAt + 1).trim();
+      target = target.slice(0, hashAt);
+    }
+    target = target.trim();
+    const name = target.split('/').pop().replace(/\.md$/i, '').trim();
+    return { target, name, alias, anchor };
+  }
+
+  // Outgoing links per page, for the graph and backlinks.
+  function linkIndex() {
+    const out = new Map();
+    const ghosts = new Map();
+    const re = /(!?)\[\[([^\]\n]+?)\]\]/g;
+    for (const p of pages()) {
+      const set = new Set();
+      const body = stripMeta(p.content);
+      let m;
+      while ((m = re.exec(body))) {
+        const { name } = parseTarget(m[2]);
+        if (!name || isFileName(name)) continue;
+        const target = byName(name);
+        const entry = !target && entryByName(name);
+        if (target) {
+          if (target.id !== p.id) set.add('p' + target.id);
+        } else if (entry) {
+          set.add(entry.id);
+        } else {
+          const gid = 'g:' + norm(name);
+          ghosts.set(gid, name);
+          set.add(gid);
+        }
+      }
+      out.set('p' + p.id, set);
+    }
+    return { out, ghosts };
+  }
+
+  // ---------------------------------------------------------------- markdown
+  const R = { toc: [], ids: new Map(), depth: 0 };
+  function stripMeta(md) {
+    return String(md || '')
+      .replace(/^﻿?---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+      .replace(/%%[\s\S]*?%%/g, '');
+  }
+  function headingId(text) {
+    let base = String(text).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/<[^>]+>/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'rubrik';
+    let id = base, n = 1;
+    while (R.ids.has(id)) id = `${base}-${n++}`;
+    R.ids.set(id, true);
+    return id;
+  }
+
+  marked.use({
+    gfm: true,
+    breaks: true,
+    extensions: [
+      {
+        name: 'wikilink',
+        level: 'inline',
+        start(src) {
+          const i = src.search(/!?\[\[/);
+          return i < 0 ? undefined : i;
+        },
+        tokenizer(src) {
+          const m = /^(!?)\[\[([^\]\n]+?)\]\]/.exec(src);
+          if (m) return { type: 'wikilink', raw: m[0], embed: !!m[1], inner: m[2] };
+        },
+        renderer(tok) {
+          return renderWikilink(tok.inner, tok.embed);
+        },
+      },
+      {
+        name: 'highlight',
+        level: 'inline',
+        start(src) {
+          const i = src.indexOf('==');
+          return i < 0 ? undefined : i;
+        },
+        tokenizer(src) {
+          const m = /^==(?=\S)([^=\n]+?)==/.exec(src);
+          if (m) return { type: 'highlight', raw: m[0], tokens: this.lexer.inlineTokens(m[1]) };
+        },
+        renderer(tok) {
+          return '<mark>' + this.parser.parseInline(tok.tokens) + '</mark>';
+        },
+      },
+    ],
+    renderer: {
+      heading(text, level, raw) {
+        const id = headingId(raw);
+        if (R.depth === 0) R.toc.push({ id, level, text: raw.replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').replace(/[*_`]/g, '') });
+        return `<h${level} id="${id}">${text}</h${level}>\n`;
+      },
+      link(href, title, text) {
+        const ext = /^https?:\/\//i.test(href || '');
+        const t = title ? ` title="${esc(title)}"` : '';
+        return `<a href="${esc(href || '')}"${t}${ext ? ' class="external" target="_blank" rel="noopener"' : ''}>${text}</a>`;
+      },
+    },
+  });
+
+  function renderWikilink(inner, embed) {
+    const { target, name, alias, anchor } = parseTarget(inner);
+    if (embed) {
+      if (isFileName(name)) {
+        if (!hasFile(name)) return `<span class="missing-file">[${esc(t('missing file'))}: ${esc(name)}]</span>`;
+        const url = fileUrl(name);
+        if (isImage(name)) {
+          let size = '';
+          const m = /^(\d+)(?:x(\d+))?$/.exec(alias);
+          if (m) size = ` width="${m[1]}"` + (m[2] ? ` height="${m[2]}"` : '');
+          const alt = m ? name : alias || name;
+          return `<img src="${url}" alt="${esc(alt)}"${size} loading="lazy">`;
+        }
+        if (/\.pdf$/i.test(name)) return `<iframe class="pdf-embed" src="${url}" title="${esc(name)}"></iframe><a href="${url}" target="_blank" rel="noopener">${esc(name)}</a>`;
+        if (/\.(mp4|webm)$/i.test(name)) return `<video src="${url}" controls style="max-width:100%"></video>`;
+        if (/\.(mp3|m4a|wav|ogg)$/i.test(name)) return `<audio src="${url}" controls></audio>`;
+      }
+      const p = byName(name);
+      if (p && R.depth < 1) {
+        R.depth++;
+        const html = marked.parse(stripMeta(p.content));
+        R.depth--;
+        return `<div class="note-embed"><a class="note-embed-title internal" href="${pageUrl(p)}">${esc(p.title)}</a>${html}</div>`;
+      }
+    }
+    const label = esc(alias || (anchor && !target ? anchor : inner.split('|')[0].split('/').pop()));
+    if (!target && anchor) return `<a class="internal" href="#${esc(headingIdPreview(anchor))}">${label}</a>`;
+    if (isFileName(name)) {
+      return hasFile(name)
+        ? `<a class="internal" href="${fileUrl(name)}" target="_blank" rel="noopener">${label}</a>`
+        : `<span class="missing-file">${label}</span>`;
+    }
+    const p = byName(name);
+    if (p) return `<a class="internal" href="${pageUrl(p)}${anchor ? '#' + esc(headingIdPreview(anchor)) : ''}">${label}</a>`;
+    const entry = entryByName(name);
+    if (entry) return `<a class="internal" href="${esc(entry.url)}">${label}</a>`;
+    const tbl = tables().find((s) => norm(s.name) === norm(name));
+    if (tbl) return `<a class="internal" href="${esc(secUrl(tbl))}">${label}</a>`;
+    const admin = S.site.admin;
+    return `<span class="unresolved${admin ? ' can-create' : ''}" data-create="${esc(name)}"${admin ? ' title="' + esc(t('Click to create the page')) + '"' : ''}>${label}</span>`;
+  }
+  function headingIdPreview(text) {
+    return String(text).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  }
+
+  function renderMarkdown(md) {
+    R.toc = [];
+    R.ids = new Map();
+    R.depth = 0;
+    const html = marked.parse(stripMeta(md));
+    return { html, toc: R.toc.slice() };
+  }
+
+  // ---------------------------------------------------------------- routing
+  function currentRoute() {
+    const path = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
+    if (path === 'admin') return { admin: true };
+    if (path === 'admin/reset') return { reset: true };
+    if (!path) return { page: home() };
+    const pg = pages().find((p) => p.slug === path) || pages().find((p) => p.slug.toLowerCase() === path.toLowerCase());
+    if (pg) return { page: pg };
+    const [a, b, c] = path.split('/');
+    if (a === 'tags' && b && c) {
+      const tag = idx().tags.get('tag:' + b + '/' + c);
+      return tag ? { tag } : { missing: path };
+    }
+    if (a === 'tags' && b) return { hub: b };
+    const sec = tables().find((x) => (x.slug || '').toLowerCase() === a.toLowerCase());
+    if (sec && !b) return { table: sec };
+    if (sec && b) {
+      const e = (idx().bySec.get(sec.id) || []).find((x) => x.slug === b);
+      return e ? { entry: e } : { missing: path };
+    }
+    return { page: byName(path) || null, missing: path };
+  }
+
+  async function navigate(url, { replace = false } = {}) {
+    if (S.dirty && !(await confirmDlg(t('Unsaved changes'), t('You have changes that are not saved. Leave the page anyway?'), t('Leave')))) return;
+    S.dirty = false;
+    S.editing = null;
+    if (replace) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
+    render();
+    const hash = location.hash.slice(1);
+    if (hash) document.getElementById(decodeURIComponent(hash))?.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }
+  window.addEventListener('popstate', () => {
+    S.editing = null;
+    S.dirty = false;
+    render();
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (S.dirty) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a');
+    if (a && a.getAttribute('href') && !a.target && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+      const href = a.getAttribute('href');
+      if (href.startsWith('/') && !href.startsWith('/files/') && !href.startsWith('//')) {
+        e.preventDefault();
+        document.body.classList.remove('nav-open');
+        const [path, hash] = href.split('#');
+        if (path === location.pathname && hash) {
+          document.getElementById(decodeURIComponent(hash))?.scrollIntoView({ behavior: 'smooth' });
+          history.replaceState(null, '', href);
+        } else navigate(href);
+        return;
+      }
+      if (href.startsWith('#')) {
+        e.preventDefault();
+        document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ behavior: 'smooth' });
+        history.replaceState(null, '', href);
+      }
+    }
+    const un = e.target.closest('.unresolved.can-create');
+    if (un && !e.target.closest('.preview')) createPageFlow(un.dataset.create);
+  });
+
+  // ---------------------------------------------------------------- render
+  function render() {
+    closeMenus();
+    if (!S.site) return;
+    const route = currentRoute();
+    if (route.reset) return renderReset();
+    if (route.admin) {
+      if (S.site.admin) return navigate('/', { replace: true });
+      return renderLogin();
+    }
+    const page = route.page;
+    const heading = page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
+    document.title = heading ? `${heading} - ${S.site.title}` : S.site.title;
+    const editing = page && S.editing === page.id && S.site.admin;
+    const wide = !!(route.table || route.hub);
+
+    const layout = el('div', { class: 'layout' + (editing ? ' editing' : '') + (wide ? ' wide' : '') });
+    const topbar = el(
+      'div',
+      { class: 'topbar' },
+      iconBtn('menu', t('Menu'), () => document.body.classList.add('nav-open')),
+      el('a', { href: '/' }, S.site.title)
+    );
+    const scrim = el('div', { class: 'scrim', onclick: () => document.body.classList.remove('nav-open') });
+    layout.append(renderLeft(page, route));
+    const center = el('main', { class: 'center' });
+    const inner = el('div', { class: 'center-inner' });
+    center.append(inner);
+    const right = el('aside', { class: 'right' });
+    layout.append(center, right);
+
+    if (route.table) {
+      renderTable(inner, route.table);
+    } else if (route.entry) {
+      renderEntry(inner, right, route.entry);
+    } else if (route.tag) {
+      renderTag(inner, right, route.tag);
+    } else if (route.hub) {
+      renderHub(inner, route.hub);
+    } else if (!page) {
+      inner.append(el('h1', { class: 'page-title' }, t('Page not found')), el('p', {}, t('The page you are looking for does not exist.') + ' ', el('a', { href: '/' }, t('Go to the home page'))));
+      if (S.site.admin && route.missing) inner.append(el('p', {}, el('button', { class: 'btn primary', onclick: () => createPageFlow(route.missing) }, t('Create the page "{name}"', { name: route.missing }))));
+    } else if (editing) {
+      renderEditor(inner, page);
+    } else {
+      renderPage(inner, right, page);
+    }
+    if (S.site.settings && S.site.settings.footer) inner.append(el('footer', { class: 'site-footer' }, S.site.settings.footer));
+    app.replaceChildren(topbar, scrim, layout);
+  }
+
+  // ---------- left nav
+  function renderLeft(page, route = currentRoute()) {
+    const left = el('aside', { class: 'left' });
+    left.append(el('a', { class: 'site-title', href: '/' }, S.site.title));
+    if (S.site.settings && S.site.settings.tagline) left.append(el('div', { class: 'tagline' }, S.site.settings.tagline));
+    const nav = el('nav', { class: 'nav', 'aria-label': t('Sections') });
+    const admin = S.site.admin;
+
+    for (const sec of sections()) {
+      if (sec.kind === 'table') {
+        const active = (route.table && route.table.id === sec.id) || (route.entry && route.entry.sec.id === sec.id);
+        const pending = admin ? (idx().bySec.get(sec.id) || []).filter((e) => e.pending).length : 0;
+        const row = el(
+          'div',
+          { class: 'nav-row' },
+          el('a', { class: 'nav-table' + (active ? ' active' : ''), href: secUrl(sec) }, sec.name, pending ? el('span', { class: 'count', title: t('Waiting for approval') }, pending) : null)
+        );
+        if (admin) row.append(el('div', { class: 'row-actions' }, iconBtn('dots', t('More options'), (e) => tableMenu(e.currentTarget, sec))));
+        nav.append(el('div', { class: 'nav-section' }, row));
+        continue;
+      }
+      const secPages = pages().filter((p) => p.section_id === sec.id && !p.is_home);
+      const containsCurrent = page && page.section_id === sec.id;
+      const open = S.openSections.has(sec.id) || containsCurrent;
+      const box = el('div', { class: 'nav-section' + (open ? ' open' : '') });
+      const toggle = el(
+        'button',
+        {
+          class: 'nav-toggle',
+          type: 'button',
+          'aria-expanded': open ? 'true' : 'false',
+          onclick: () => {
+            const isOpen = box.classList.toggle('open');
+            toggle.setAttribute('aria-expanded', isOpen);
+            if (isOpen) S.openSections.add(sec.id);
+            else S.openSections.delete(sec.id);
+            saveOpen();
+          },
+        },
+        el('span', { class: 'chev', html: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">${ICON.chev}</svg>` }),
+        el('span', {}, sec.name)
+      );
+      const row = el('div', { class: 'nav-row' }, toggle);
+      if (admin) {
+        const acts = el(
+          'div',
+          { class: 'row-actions' },
+          iconBtn('plus', t('New page in {name}', { name: sec.name }), () => {
+            box.classList.add('open');
+            S.openSections.add(sec.id);
+            saveOpen();
+            inlineInput(list, t('Page name'), async (title) => {
+              const r = await api('pages', { method: 'POST', body: { title, section_id: sec.id } });
+              await reload();
+              S.editing = r.id;
+              history.pushState(null, '', '/' + r.slug);
+              render();
+            });
+          }),
+          iconBtn('dots', t('More options'), (e) => sectionMenu(e.currentTarget, sec, secPages))
+        );
+        row.append(acts);
+      }
+      const list = el('div', { class: 'nav-pages' });
+      for (const p of secPages) {
+        const link = el('a', { class: 'nav-page' + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p) }, p.title);
+        const prow = el('div', { class: 'nav-row' }, link);
+        list.append(prow);
+      }
+      if (!secPages.length && admin) list.append(el('div', { class: 'nav-empty' }, t('No pages yet')));
+      box.append(row, list);
+      nav.append(box);
+    }
+    // Top-level pages without a section (other than home)
+    for (const p of pages().filter((p) => p.section_id == null && !p.is_home)) {
+      const prow = el('div', { class: 'nav-row' }, el('a', { class: 'nav-page' + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p), style: { paddingLeft: '6px' } }, p.title));
+      nav.append(prow);
+    }
+    left.append(nav);
+
+    if (admin) {
+      const holder = el('div');
+      const add = el(
+        'button',
+        {
+          class: 'add-section',
+          type: 'button',
+          onclick: () => newSectionFlow(),
+        },
+        svg(ICON.plus, 'width="16" height="16"'),
+        t('New section')
+      );
+      left.append(holder, add);
+      left.append(
+        el(
+          'div',
+          { class: 'admin-foot' },
+          el('span', { class: 'badge' }, t('Admin')),
+          el('button', { type: 'button', onclick: manageAdmins }, t('Admins')),
+          el('button', { type: 'button', onclick: showTrash }, t('Recently deleted')),
+          el('button', { type: 'button', onclick: changePassword }, t('Change password')),
+          el('button', { type: 'button', onclick: siteSettings }, t('Settings')),
+          el('button', { type: 'button', onclick: logout }, t('Log out'))
+        )
+      );
+    }
+    return left;
+  }
+
+  function inlineInput(container, placeholder, onSubmit, initial = '') {
+    container.querySelector('.inline-input')?.remove();
+    const input = el('input', { class: 'inline-input', placeholder, value: initial });
+    let busy = false;
+    const done = async (commit) => {
+      if (busy) return;
+      const v = input.value.trim();
+      if (!commit || !v) return input.remove();
+      busy = true;
+      try {
+        await onSubmit(v);
+      } catch (err) {
+        toast(err.message, true);
+        busy = false;
+        input.focus();
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') done(true);
+      if (e.key === 'Escape') done(false);
+    });
+    input.addEventListener('blur', () => setTimeout(() => !busy && done(!!input.value.trim()), 100));
+    container.append(input);
+    input.focus();
+    input.select();
+  }
+
+  // ---------- page view
+  function renderPage(inner, right, page) {
+    const { html, toc } = renderMarkdown(page.content);
+    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, page.title));
+    if (S.site.admin) {
+      head.append(
+        el(
+          'div',
+          { class: 'page-tools' },
+          el('button', { class: 'btn', type: 'button', onclick: () => startEdit(page) }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')),
+          el('button', { class: 'btn', type: 'button', title: t('Page settings'), 'aria-label': t('Page settings'), onclick: (e) => pageOptionsMenu(e.currentTarget, page) }, svg(ICON.dots, 'width="16" height="16"'))
+        )
+      );
+    }
+    const article = el('article', { class: 'markdown', html });
+    inner.append(head, article);
+
+    const { out } = linkIndex();
+    if (page.options.backlinks) {
+      const back = pages().filter((p) => p.id !== page.id && out.get('p' + p.id)?.has('p' + page.id));
+      if (back.length)
+        inner.append(el('section', { class: 'backlinks' }, el('h4', {}, t('Links here')), back.map((p) => el('a', { href: pageUrl(p) }, p.title))));
+    }
+
+    // Only show the graph when this page links somewhere or is linked to.
+    if (graphData(page, 'local').nodes.length > 1) right.append(renderGraphCard(page));
+    if (toc.length && page.options.toc !== false) {
+      const min = Math.min(...toc.map((t) => t.level));
+      const nav = el(
+        'nav',
+        { class: 'toc', 'aria-label': t('Contents') },
+        toc.map((t) => el('a', { href: '#' + t.id, 'data-id': t.id, style: { marginLeft: (t.level - min) * 14 + 'px' } }, t.text))
+      );
+      right.append(nav);
+      requestAnimationFrame(() => trackToc(nav, article));
+    }
+  }
+
+  function trackToc(nav, article) {
+    const heads = [...article.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')];
+    if (!heads.length) return;
+    const update = () => {
+      let active = heads[0];
+      for (const h of heads) if (h.getBoundingClientRect().top < 120) active = h;
+      nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.id === active.id));
+    };
+    update();
+    const onScroll = () => {
+      if (!nav.isConnected) return window.removeEventListener('scroll', onScroll);
+      update();
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+  }
+
+  // ---------- graph
+  // Graph colours for table rows (one per table) and tags; pages use the theme's node colour.
+  const TABLE_COLORS = ['#1f5c40', '#43a06b', '#79c08f', '#2f7d55', '#5a8f6e', '#9bcfaa'];
+  const tableColor = (sec) => TABLE_COLORS[Math.max(0, tables().indexOf(sec)) % TABLE_COLORS.length];
+
+  // `center` is a page object, or a node id ('r12' for a row, 'tag:topics/energy' for a tag).
+  function graphData(center, mode) {
+    const { out, ghosts } = linkIndex();
+    const I = idx();
+    const links = [];
+    for (const [src, set] of out) for (const target of set) links.push({ source: src, target });
+    for (const [a, b] of I.links) links.push({ source: a, target: b });
+    const label = (id) => {
+      if (id.startsWith('g:')) return ghosts.get(id);
+      if (id.startsWith('tag:')) return I.tags.get(id)?.value || id;
+      if (id.startsWith('r')) return entryById(id)?.title || id;
+      return pages().find((p) => 'p' + p.id === id)?.title || id;
+    };
+    const color = (id) => {
+      if (id.startsWith('tag:')) return '#a8d5b5';
+      const e = id.startsWith('r') && entryById(id);
+      return e ? tableColor(e.sec) : null;
+    };
+    let ids;
+    const cur = typeof center === 'string' ? center : center ? 'p' + center.id : null;
+    if (mode === 'local' && cur) {
+      ids = new Set([cur]);
+      for (const l of links) {
+        if (l.source === cur) ids.add(l.target);
+        if (l.target === cur) ids.add(l.source);
+      }
+    } else {
+      ids = new Set([...pages().map((p) => 'p' + p.id), ...ghosts.keys(), ...[...I.entries.values()].filter((e) => !e.pending).map((e) => e.id), ...I.tags.keys()]);
+    }
+    return {
+      nodes: [...ids].map((id) => ({ id, label: label(id), ghost: id.startsWith('g:'), color: color(id) })),
+      links: links.filter((l) => ids.has(l.source) && ids.has(l.target)),
+      current: cur,
+    };
+  }
+  function openNode(n) {
+    const p = pages().find((p) => 'p' + p.id === n.id);
+    if (p) return navigate(pageUrl(p));
+    const e = entryById(n.id);
+    if (e) return navigate(e.url);
+    const tag = idx().tags.get(n.id);
+    if (tag) navigate(tag.url);
+  }
+  function renderGraphCard(page) {
+    const card = el('div', { class: 'graph-card' });
+    const canvas = el('canvas', { 'aria-label': t('Graph of linked pages'), role: 'img' });
+    let graph;
+    const toggle = iconBtn('global', t('Show the whole graph'), () => {
+      S.graphMode = S.graphMode === 'local' ? 'global' : 'local';
+      toggle.classList.toggle('on', S.graphMode === 'global');
+      toggle.title = S.graphMode === 'local' ? t('Show the whole graph') : t('Show local graph');
+      const d = graphData(page, S.graphMode);
+      graph.setData(d.nodes, d.links, d.current);
+    }, S.graphMode === 'global' ? 'on' : '');
+    const tools = el('div', { class: 'graph-tools' }, toggle, iconBtn('expand', t('Enlarge the graph'), () => openGraphModal(page)));
+    card.append(tools, canvas);
+    requestAnimationFrame(() => {
+      const d = graphData(page, S.graphMode);
+      graph = new PGSGraph(canvas, { ...d, onClick: openNode });
+    });
+    return card;
+  }
+  function openGraphModal(page) {
+    const card = el('div', { class: 'graph-card' });
+    const canvas = el('canvas');
+    let graph;
+    let mode = 'global';
+    const toggle = iconBtn('global', t('Show local graph'), () => {
+      mode = mode === 'local' ? 'global' : 'local';
+      toggle.classList.toggle('on', mode === 'global');
+      const d = graphData(page, mode);
+      graph.setData(d.nodes, d.links, d.current);
+    }, 'on');
+    const close = () => {
+      modal.remove();
+      document.removeEventListener('keydown', onKey);
+    };
+    const onKey = (e) => e.key === 'Escape' && close();
+    card.append(el('div', { class: 'graph-tools' }, toggle, iconBtn('close', t('Close'), close)), canvas);
+    const modal = el('div', { class: 'graph-modal', onclick: (e) => e.target === modal && close() }, card);
+    document.body.append(modal);
+    document.addEventListener('keydown', onKey);
+    requestAnimationFrame(() => {
+      const d = graphData(page, mode);
+      graph = new PGSGraph(canvas, {
+        ...d,
+        labelZoom: 0.4,
+        onClick: (n) => {
+          close();
+          openNode(n);
+        },
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- menus & dialogs
+  function closeMenus() {
+    document.querySelectorAll('.menu').forEach((m) => m.remove());
+  }
+  function showMenu(anchor, items) {
+    closeMenus();
+    const menu = el('div', { class: 'menu', role: 'menu' });
+    for (const it of items) {
+      if (it === '-') menu.append(el('div', { class: 'sep' }));
+      else if (it.label && !it.run) menu.append(el('div', { class: 'label' }, it.label));
+      else
+        menu.append(
+          el(
+            'button',
+            {
+              type: 'button',
+              role: it.check !== undefined ? 'menuitemcheckbox' : 'menuitem',
+              'aria-checked': it.check !== undefined ? String(!!it.check) : null,
+              class: it.danger ? 'danger' : '',
+              onclick: () => {
+                closeMenus();
+                Promise.resolve(it.run()).catch((err) => toast(err.message, true));
+              },
+            },
+            it.check !== undefined ? el('span', { class: 'check' + (it.check ? ' on' : '') }) : null,
+            it.text
+          )
+        );
+    }
+    document.body.append(menu);
+    const r = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth, mh = menu.offsetHeight;
+    let left = Math.min(r.right - mw, window.innerWidth - mw - 8);
+    if (left < 8) left = Math.min(r.left, window.innerWidth - mw - 8);
+    let top = r.bottom + 4;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+    menu.style.left = Math.max(8, left) + 'px';
+    menu.style.top = top + 'px';
+    menu.querySelector('button')?.focus();
+    setTimeout(() => {
+      const off = (e) => {
+        if (!menu.contains(e.target)) {
+          menu.remove();
+          document.removeEventListener('pointerdown', off);
+        }
+      };
+      document.addEventListener('pointerdown', off);
+      menu.addEventListener('keydown', (e) => e.key === 'Escape' && menu.remove());
+    });
+  }
+
+  function dialog({ title, text, input, select, confirm = t('OK'), danger = false }) {
+    return new Promise((resolve) => {
+      const inp = input ? el('input', { value: input.value || '', placeholder: input.placeholder || '', type: input.type || 'text' }) : null;
+      const sel = select ? el('select', {}, select.options.map((o) => el('option', { value: o.value, selected: o.value === select.value }, o.label))) : null;
+      const dlg = el('dialog', { class: 'dlg' });
+      const form = el(
+        'form',
+        { method: 'dialog' },
+        el('h3', {}, title),
+        text ? el('p', {}, text) : null,
+        inp,
+        sel,
+        el(
+          'div',
+          { class: 'actions' },
+          el('button', { class: 'btn', type: 'button', onclick: () => dlg.close('cancel') }, t('Cancel')),
+          el('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), value: 'ok', type: 'submit' }, confirm)
+        )
+      );
+      dlg.append(form);
+      dlg.addEventListener('close', () => {
+        const ok = dlg.returnValue === 'ok';
+        dlg.remove();
+        if (!ok) return resolve(null);
+        resolve(inp ? inp.value.trim() || null : sel ? sel.value : true);
+      });
+      document.body.append(dlg);
+      dlg.showModal();
+      (inp || sel)?.focus();
+      inp?.select();
+    });
+  }
+  const confirmDlg = (title, text, confirm, danger) => dialog({ title, text, confirm, danger });
+
+  async function move(list, item, dir, endpoint, extra = {}) {
+    const ids = list.map((x) => x.id);
+    const i = ids.indexOf(item.id);
+    const j = i + dir;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api(endpoint, { method: 'POST', body: { ids, ...extra } });
+    await reload();
+    render();
+  }
+
+  function sectionMenu(anchor, sec, secPages) {
+    const all = sections();
+    showMenu(anchor, [
+      {
+        text: t('Rename…'),
+        run: async () => {
+          const name = await dialog({ title: t('Rename the section'), input: { value: sec.name }, confirm: t('Save') });
+          if (!name) return;
+          await api('sections/' + sec.id, { method: 'PATCH', body: { name } });
+          await reload();
+          render();
+        },
+      },
+      { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
+      { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
+      '-',
+      {
+        text: t('Delete the section'),
+        danger: true,
+        run: async () => {
+          const n = secPages.length;
+          const ok = await confirmDlg(
+            t('Delete "{name}"?', { name: sec.name }),
+            n ? t(n === 1 ? 'The section and its 1 page will be deleted.' : 'The section and its {n} pages will be deleted.', { n }) : t('The section is empty and will be deleted.'),
+            t('Delete'),
+            true
+          );
+          if (!ok) return;
+          await api('sections/' + sec.id, { method: 'DELETE' });
+          await reload();
+          const r = currentRoute();
+          if (!r.page) navigate('/', { replace: true });
+          else render();
+        },
+      },
+    ]);
+  }
+
+  async function renamePage(p) {
+    const title = await dialog({ title: t('Rename the page'), text: t('Links to the page are updated automatically.'), input: { value: p.title }, confirm: t('Save') });
+    if (!title || title === p.title) return;
+    const r = await api('pages/' + p.id, { method: 'PATCH', body: { title } });
+    await reload();
+    const cur = currentRoute().page;
+    if (!cur || cur.id === p.id) history.replaceState(null, '', p.is_home ? '/' : '/' + r.slug);
+    render();
+  }
+  async function movePageToSection(p) {
+    const opts = pageSections().map((s) => ({ value: String(s.id), label: s.name }));
+    if (!opts.length) return toast(t('Create a section first'), true);
+    const v = await dialog({ title: t('Move to section'), select: { options: opts, value: String(p.section_id) }, confirm: t('Move') });
+    if (!v) return;
+    await api('pages/' + p.id, { method: 'PATCH', body: { section_id: parseInt(v, 10) } });
+    S.openSections.add(parseInt(v, 10));
+    saveOpen();
+    await reload();
+    render();
+  }
+  async function deletePage(p) {
+    const ok = await confirmDlg(t('Delete "{name}"?', { name: p.title }), t('The page will be deleted. Admins can restore it from Recently deleted. Links to it show as empty links.'), t('Delete'), true);
+    if (!ok) return;
+    await api('pages/' + p.id, { method: 'DELETE' });
+    await reload();
+    if (!currentRoute().page) navigate('/', { replace: true });
+    else render();
+  }
+  function pageMenu(anchor, p) {
+    const siblings = pages().filter((x) => x.section_id === p.section_id && !x.is_home);
+    showMenu(anchor, [
+      { text: t('Rename…'), run: () => renamePage(p) },
+      { text: t('Move up'), run: () => move(siblings, p, -1, 'pages/reorder', { section_id: p.section_id }) },
+      { text: t('Move down'), run: () => move(siblings, p, 1, 'pages/reorder', { section_id: p.section_id }) },
+      { text: t('Move to section…'), run: () => movePageToSection(p) },
+      '-',
+      { text: t('Delete the page'), danger: true, run: () => deletePage(p) },
+    ]);
+  }
+  function pageOptionsMenu(anchor, p) {
+    const setOpt = async (key, val) => {
+      await api('pages/' + p.id, { method: 'PATCH', body: { options: { [key]: val } } });
+      await reload();
+      render();
+    };
+    const items = [
+      { text: t('Edit'), run: () => startEdit(p) },
+      { text: t('History…'), run: () => showHistory(p) },
+      '-',
+      { text: t('Table of contents'), check: p.options.toc !== false, run: () => setOpt('toc', p.options.toc === false) },
+      { text: t('Show "Links here"'), check: !!p.options.backlinks, run: () => setOpt('backlinks', !p.options.backlinks) },
+      '-',
+      { text: t('Rename…'), run: () => renamePage(p) },
+    ];
+    if (!p.is_home) {
+      const siblings = pages().filter((x) => x.section_id === p.section_id && !x.is_home);
+      items.push(
+        { text: t('Move up in the menu'), run: () => move(siblings, p, -1, 'pages/reorder', { section_id: p.section_id }) },
+        { text: t('Move down in the menu'), run: () => move(siblings, p, 1, 'pages/reorder', { section_id: p.section_id }) },
+        { text: t('Move to section…'), run: () => movePageToSection(p) },
+        {
+          text: t('Make home page'),
+          run: async () => {
+            const ok = await confirmDlg(t('Make this the home page?'), t('"{name}" is shown when someone opens the home page.', { name: p.title }), t('Yes'));
+            if (!ok) return;
+            await api('pages/' + p.id + '/home', { method: 'POST' });
+            await reload();
+            navigate('/', { replace: true });
+          },
+        },
+        '-',
+        { text: t('Delete the page'), danger: true, run: () => deletePage(p) }
+      );
+    }
+    showMenu(anchor, items);
+  }
+
+  async function createPageFlow(title) {
+    if (!S.site.admin) return;
+    if (!pageSections().length) return toast(t('Create a section first'), true);
+    const cur = currentRoute().page;
+    const v = await dialog({
+      title: t('Create the page "{name}"', { name: title }),
+      text: t('Choose which section the page goes in.'),
+      select: { options: pageSections().map((s) => ({ value: String(s.id), label: s.name })), value: String(cur?.section_id ?? pageSections()[0].id) },
+      confirm: t('Create'),
+    });
+    if (!v) return;
+    const r = await api('pages', { method: 'POST', body: { title, section_id: parseInt(v, 10) } });
+    await reload();
+    S.editing = r.id;
+    history.pushState(null, '', '/' + r.slug);
+    render();
+  }
+
+  async function siteSettings() {
+    let s;
+    try {
+      s = await api('settings');
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
+    const dlg = el('dialog', { class: 'dlg dlg-wide' });
+    const field = (label, input, hint) => el('div', { class: 'field' }, el('label', {}, label), input, hint ? el('small', {}, hint) : null);
+    const title = el('input', { value: s.site_title, required: true });
+    const from = el('input', { type: 'email', value: s.email_from, placeholder: 'name@example.org' });
+    const host = el('input', { value: s.smtp_host, placeholder: t('e.g. smtp.gmail.com') });
+    const port = el('input', { value: s.smtp_port || '465', placeholder: '465' });
+    const user = el('input', { value: s.smtp_user, placeholder: t('login name / email'), autocomplete: 'off' });
+    const pass = el('input', { type: 'password', placeholder: s.smtp_pass_set ? t('•••••••• (saved, leave empty to keep)') : t('password / app password'), autocomplete: 'new-password' });
+    const lang = el('select', {}, el('option', { value: 'en' }, 'English'), el('option', { value: 'sv' }, 'Svenska'));
+    lang.value = s.language || 'en';
+    const tagline = el('input', { value: s.tagline || '' });
+    const footer = el('input', { value: s.footer || '' });
+    const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
+    const lim = s.limits || {};
+    const limitInputs = {};
+    const limitField = (k, label) => {
+      limitInputs[k] = el('input', { type: 'number', min: 0, value: lim[k] ?? '' });
+      return field(label, limitInputs[k]);
+    };
+    const err = el('div', { class: 'err' });
+    const testNote = el('div', { class: 'admin-note' });
+
+    const collect = () => ({
+      site_title: title.value,
+      language: lang.value,
+      tagline: tagline.value,
+      footer: footer.value,
+      visitor_password: gate.value,
+      limits: Object.fromEntries(Object.entries(limitInputs).map(([k, i]) => [k, i.value])),
+      email_from: from.value,
+      smtp_host: host.value,
+      smtp_port: port.value,
+      smtp_user: user.value,
+      ...(pass.value ? { smtp_pass: pass.value } : {}),
+    });
+    const save = async () => {
+      await api('settings', { method: 'PATCH', body: collect() });
+      pass.value = '';
+      await reload();
+    };
+
+    const testBtn = el(
+      'button',
+      {
+        class: 'btn',
+        type: 'button',
+        onclick: async () => {
+          testNote.replaceChildren(t('Saving and sending…'));
+          try {
+            await save();
+            const r = await api('settings/test-email', { method: 'POST', body: { to: S.site.me } });
+            testNote.replaceChildren(el('span', { style: { color: 'var(--accent-hover)' } }, t('Test email sent to {to}. Check the inbox (and the spam folder).', { to: r.to })));
+          } catch (ex) {
+            testNote.replaceChildren(el('span', { class: 'err' }, ex.message));
+          }
+        },
+      },
+      t('Save and send test email')
+    );
+    const form = el(
+      'form',
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          try {
+            await save();
+            render();
+            dlg.close();
+            toast(t('Settings saved'));
+          } catch (ex) {
+            err.textContent = ex.message;
+          }
+        },
+      },
+      el('h3', {}, t('Settings')),
+      field(t('Site name'), title, t('Shown at the top of the menu and in the browser tab.')),
+      field(t('Language'), lang, t('The language of menus and buttons. Your own texts are not translated.')),
+      field(t('Tagline'), tagline, t('A short line under the site name. Optional.')),
+      field(t('Footer'), footer, t('Shown at the bottom of every page, e.g. a contact address. Optional.')),
+      field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
+      el('h4', { class: 'settings-sub' }, t('Limits')),
+      el('p', { class: 'settings-intro' }, t('Protect the site from floods of rows. When a limit is reached, visitors are told to try later; admins are never limited. The site runs on Cloudflare’s free plan, which stops rather than charges when its own limits are reached.')),
+      el('div', { class: 'limit-grid' },
+        limitField('visitor_hour', t('Changes per visitor per hour')),
+        limitField('visitor_day', t('Changes per visitor per day')),
+        limitField('site_day', t('Changes by all visitors per day')),
+        limitField('rows_per_table', t('Rows per table')),
+        limitField('field_chars', t('Characters per cell')),
+        limitField('files_mb', t('Uploaded files, MB in total'))
+      ),
+      el('h4', { class: 'settings-sub' }, t('Email')),
+      el('p', { class: 'settings-intro' }, t('Used to send invitations and password resets. Fill in your email provider’s SMTP details.')),
+      field(t('Sender address'), from, t('The address emails are sent from.')),
+      field(t('SMTP server'), host),
+      field(t('Port'), port, t('Usually 465.')),
+      field(t('Username'), user),
+      field(t('Password'), pass, t('For Gmail: create an app password in your Google account. Stored in the site’s database.')),
+      testNote,
+      err,
+      el('div', { class: 'actions' }, testBtn, el('span', { style: { flex: 1 } }), el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
+    );
+    dlg.append(el('div', { class: 'dlg-body' }, form));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    title.focus();
+  }
+  async function logout() {
+    if (S.dirty && !(await confirmDlg(t('Unsaved changes'), t('Log out anyway?'), t('Log out')))) return;
+    await api('logout', { method: 'POST' });
+    S.dirty = false;
+    S.editing = null;
+    await reload();
+    render();
+  }
+
+  // ---------------------------------------------------------------- login
+  function authCard(...kids) {
+    app.replaceChildren(el('div', { class: 'login-wrap' }, ...kids));
+  }
+
+  function renderForgot(prefill = '') {
+    document.title = t('Forgot password') + ' - ' + S.site.title;
+    const err = el('div', { class: 'err', role: 'alert' });
+    const email = el('input', { type: 'email', id: 'email', autocomplete: 'username', required: true, value: prefill });
+    const btn = el('button', { class: 'btn primary', type: 'submit' }, t('Send link'));
+    const form = el(
+      'form',
+      {
+        class: 'login',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          btn.disabled = true;
+          err.textContent = '';
+          try {
+            await api('password/forgot', { method: 'POST', body: { email: email.value } });
+            authCard(
+              el(
+                'div',
+                { class: 'login' },
+                el('h1', {}, t('Check your email')),
+                el('p', {}, t('If {email} is an admin, we have sent a link to choose a new password. The link is valid for one hour.', { email: email.value })),
+                el('a', { class: 'back', href: '/admin' }, t('← Back to login'))
+              )
+            );
+          } catch (ex) {
+            err.textContent = ex.message;
+            btn.disabled = false;
+          }
+        },
+      },
+      el('h1', {}, t('Forgot your password?')),
+      el('p', {}, t('Enter your email address and we will send a link where you choose a new password.')),
+      el('label', { for: 'email' }, t('Email')),
+      email,
+      err,
+      btn,
+      el('a', { class: 'back', href: '/admin' }, t('← Back to login'))
+    );
+    authCard(form);
+    email.focus();
+  }
+
+  async function renderReset() {
+    const token = new URLSearchParams(location.search).get('token');
+    document.title = t('Choose password') + ' - ' + S.site.title;
+    let info;
+    try {
+      info = await api('password/check?token=' + encodeURIComponent(token || ''));
+    } catch (ex) {
+      authCard(
+        el(
+          'div',
+          { class: 'login' },
+          el('h1', {}, t('The link does not work')),
+          el('p', {}, ex.message),
+          el('button', { class: 'btn primary', type: 'button', onclick: () => renderForgot() }, t('Ask for a new link')),
+          el('a', { class: 'back', href: '/' }, t('← To the site'))
+        )
+      );
+      return;
+    }
+    const err = el('div', { class: 'err', role: 'alert' });
+    const pass = el('input', { type: 'password', id: 'password', autocomplete: 'new-password', required: true, minlength: 8 });
+    const pass2 = el('input', { type: 'password', id: 'password2', autocomplete: 'new-password', required: true, minlength: 8 });
+    const btn = el('button', { class: 'btn primary', type: 'submit' }, t('Save and log in'));
+    const form = el(
+      'form',
+      {
+        class: 'login',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          if (pass.value !== pass2.value) return (err.textContent = t('The passwords do not match.'));
+          btn.disabled = true;
+          try {
+            await api('password/set', { method: 'POST', body: { token, password: pass.value } });
+            await reload();
+            navigate('/', { replace: true });
+            toast(info.purpose === 'invite' ? t('Welcome! You are logged in as admin.') : t('The password has been changed.'));
+          } catch (ex) {
+            err.textContent = ex.message;
+            btn.disabled = false;
+          }
+        },
+      },
+      el('h1', {}, info.purpose === 'invite' ? t('Welcome!') : t('Choose a new password')),
+      el('p', {}, `${info.email} · ${S.site.title}`),
+      el('input', { type: 'email', autocomplete: 'username', value: info.email, style: { display: 'none' }, readonly: true }),
+      el('label', { for: 'password' }, t('Password (at least 8 characters)')),
+      pass,
+      el('label', { for: 'password2' }, t('Repeat the password')),
+      pass2,
+      err,
+      btn
+    );
+    authCard(form);
+    pass.focus();
+  }
+
+  function renderLogin() {
+    document.title = t('Log in') + ' - ' + S.site.title;
+    const err = el('div', { class: 'err', role: 'alert' });
+    const email = el('input', { type: 'email', id: 'email', autocomplete: 'username', required: true });
+    const pass = el('input', { type: 'password', id: 'password', autocomplete: 'current-password', required: true });
+    const btn = el('button', { class: 'btn primary', type: 'submit' }, t('Log in'));
+    const form = el(
+      'form',
+      {
+        class: 'login',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          btn.disabled = true;
+          err.textContent = '';
+          try {
+            await api('login', { method: 'POST', body: { email: email.value, password: pass.value } });
+            await reload();
+            navigate('/', { replace: true });
+          } catch (ex) {
+            err.textContent = ex.message;
+            btn.disabled = false;
+          }
+        },
+      },
+      el('h1', {}, t('Log in')),
+      el('p', {}, S.site.title + ' · admin'),
+      el('label', { for: 'email' }, t('Email')),
+      email,
+      el('label', { for: 'password' }, t('Password')),
+      pass,
+      err,
+      btn,
+      el('a', { class: 'back', href: '#', onclick: (e) => { e.preventDefault(); renderForgot(email.value); } }, t('Forgot your password?')),
+      el('a', { class: 'back', href: '/' }, t('← To the site'))
+    );
+    authCard(form);
+    email.focus();
+  }
+
+  // ---------------------------------------------------------------- admins & password
+  function showInviteResult(note, r, email, isInvite) {
+    note.replaceChildren();
+    if (r.sent) {
+      note.append(isInvite ? t('Invitation sent to {email}.', { email }) : t('A reset link has been sent to {email}.', { email }));
+      return;
+    }
+    const link = el('input', { value: r.link, readonly: true, onclick: (ev) => ev.target.select() });
+    note.append(
+      el(
+        'p',
+        {},
+        r.warning ? t('The email could not be sent ({w}).', { w: r.warning }) + ' ' : t('Sending email is not set up yet.') + ' ',
+        t('Send this link to {email} yourself:', { email })
+      ),
+      link
+    );
+  }
+
+  async function manageAdmins() {
+    let data;
+    try {
+      data = await api('admins');
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
+    const dlg = el('dialog', { class: 'dlg dlg-wide' });
+    const list = el('div', { class: 'admin-list' });
+    const note = el('div', { class: 'admin-note' });
+    const input = el('input', { type: 'email', placeholder: 'name@example.org', 'aria-label': t('Email of new admin') });
+    const addBtn = el('button', { class: 'btn primary', type: 'submit' }, t('Invite'));
+    const draw = () => {
+      list.replaceChildren(
+        ...data.admins.map((a) =>
+          el(
+            'div',
+            { class: 'admin-row' },
+            el('div', {}, el('div', { class: 'admin-email' }, a.email, a.email === data.me ? el('small', {}, ' (' + t('you') + ')') : null), a.pending ? el('small', { class: 'pending' }, t('Invited, has not chosen a password yet')) : null),
+            el(
+              'div',
+              { class: 'admin-actions' },
+              el(
+                'button',
+                {
+                  class: 'btn',
+                  type: 'button',
+                  title: a.pending ? t('Send the invitation again') : t('Send a link to choose a new password'),
+                  onclick: async (e) => {
+                    e.target.disabled = true;
+                    note.replaceChildren();
+                    try {
+                      const r = await api('admins/' + encodeURIComponent(a.email) + '/reset', { method: 'POST' });
+                      showInviteResult(note, r, a.email, a.pending);
+                    } catch (ex) {
+                      note.append(el('span', { class: 'err' }, ex.message));
+                    }
+                    e.target.disabled = false;
+                  },
+                },
+                a.pending ? t('Send again') : t('Reset password')
+              ),
+              a.email === data.me
+                ? null
+                : el(
+                    'button',
+                    {
+                      class: 'btn danger',
+                      type: 'button',
+                      onclick: async () => {
+                        dlg.close();
+                        const ok = await confirmDlg(t('Remove {email}?', { email: a.email }), t('The person can no longer log in as admin.'), t('Delete'), true);
+                        if (ok) {
+                          try {
+                            await api('admins/' + encodeURIComponent(a.email), { method: 'DELETE' });
+                            toast(t('Admin removed'));
+                          } catch (ex) {
+                            toast(ex.message, true);
+                          }
+                        }
+                        manageAdmins();
+                      },
+                    },
+                    t('Delete')
+                  )
+            )
+          )
+        )
+      );
+    };
+    draw();
+    const form = el(
+      'form',
+      {
+        class: 'admin-add',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          addBtn.disabled = true;
+          note.replaceChildren();
+          try {
+            const email = input.value;
+            const r = await api('admins', { method: 'POST', body: { email } });
+            data = await api('admins');
+            draw();
+            showInviteResult(note, r, email, true);
+            input.value = '';
+          } catch (ex) {
+            note.append(el('span', { class: 'err' }, ex.message));
+          }
+          addBtn.disabled = false;
+        },
+      },
+      input,
+      addBtn
+    );
+    dlg.append(
+      el(
+        'div',
+        { class: 'dlg-body' },
+        el('h3', {}, t('Admins')),
+        el('p', {}, t('The person you invite gets an email with a link to choose a password and instructions for editing the site.')),
+        list,
+        form,
+        note,
+        el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Close')))
+      )
+    );
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    input.focus();
+  }
+
+  async function changePassword() {
+    const dlg = el('dialog', { class: 'dlg' });
+    const cur = el('input', { type: 'password', autocomplete: 'current-password', placeholder: t('Current password'), required: true });
+    const p1 = el('input', { type: 'password', autocomplete: 'new-password', placeholder: t('New password (at least 8 characters)'), required: true, minlength: 8 });
+    const p2 = el('input', { type: 'password', autocomplete: 'new-password', placeholder: t('Repeat new password'), required: true, minlength: 8 });
+    const err = el('div', { class: 'err' });
+    const form = el(
+      'form',
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          if (p1.value !== p2.value) return (err.textContent = t('The passwords do not match.'));
+          try {
+            await api('password/change', { method: 'POST', body: { current: cur.value, password: p1.value } });
+            dlg.close();
+            toast(t('Password changed'));
+          } catch (ex) {
+            err.textContent = ex.message;
+          }
+        },
+      },
+      el('h3', {}, t('Change password')),
+      el('input', { type: 'email', autocomplete: 'username', value: S.site.me || '', style: { display: 'none' }, readonly: true }),
+      cur,
+      p1,
+      p2,
+      err,
+      el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
+    );
+    dlg.append(form);
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    cur.focus();
+  }
+
+  // ---------------------------------------------------------------- editor
+  function startEdit(p) {
+    S.editing = p.id;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  let editorScript = null;
+  function loadEditor() {
+    if (window.PGSEditor) return Promise.resolve();
+    if (!editorScript)
+      editorScript = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = '/editor.js';
+        s.onload = resolve;
+        s.onerror = () => reject(new Error(t('Could not load the editor')));
+        document.head.append(s);
+      });
+    return editorScript;
+  }
+
+  function renderEditor(inner, page) {
+    const titleInput = el('input', { class: 'title-input page-title', value: page.title, 'aria-label': t('Page name') });
+    const state = el('span', { class: 'save-state' }, t('Saved'));
+    const fileInput = el('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, style: { display: 'none' } });
+    const host = el('div', { class: 'cm-host markdown' });
+    let ed = null;
+
+    let saveTimer = null;
+    let saving = Promise.resolve();
+    const setState = (t) => (state.textContent = t);
+    const save = () => {
+      clearTimeout(saveTimer);
+      if (!S.dirty || !ed) return saving;
+      const content = ed.getValue();
+      setState(t('Saving…'));
+      saving = saving
+        .then(() => api('pages/' + page.id, { method: 'PATCH', body: { content } }))
+        .then(() => {
+          page.content = content;
+          if (ed.getValue() === content) {
+            S.dirty = false;
+            setState(t('Saved'));
+          }
+        })
+        .catch((err) => {
+          setState(t('Could not save'));
+          toast(err.message, true);
+        });
+      return saving;
+    };
+
+    const done = async () => {
+      await save();
+      if (S.dirty) return;
+      S.editing = null;
+      await reload().catch(() => {});
+      render();
+    };
+
+    const renameFromInput = async () => {
+      const t = titleInput.value.trim();
+      if (!t) return (titleInput.value = page.title);
+      if (t === page.title) return;
+      try {
+        await save();
+        const r = await api('pages/' + page.id, { method: 'PATCH', body: { title: t } });
+        await reload();
+        page.title = t;
+        history.replaceState(null, '', page.is_home ? '/' : '/' + r.slug);
+        const fresh = pages().find((p) => p.id === page.id);
+        if (ed && fresh.content !== ed.getValue()) ed.setValue(fresh.content);
+        page.content = fresh.content;
+        S.dirty = false;
+        setState(t('Saved'));
+        document.querySelector('.left').replaceWith(renderLeft(fresh));
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+    titleInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        ed && ed.focus();
+      }
+    });
+    titleInput.addEventListener('change', renameFromInput);
+
+    async function uploadAndInsert(files, insert) {
+      for (const f of files) {
+        try {
+          setState(t('Uploading…'));
+          const name = await uploadFile(f);
+          insert(`![[${name}]]\n`);
+        } catch (err) {
+          toast(err.message, true);
+          setState(t('Unsaved'));
+        }
+      }
+    }
+    fileInput.addEventListener('change', () => {
+      uploadAndInsert([...fileInput.files], (t) => ed.insert(t));
+      fileInput.value = '';
+    });
+
+    const head = el(
+      'div',
+      { class: 'page-head editor-top' },
+      titleInput,
+      el(
+        'div',
+        { class: 'page-tools' },
+        state,
+        el('button', { class: 'btn', type: 'button', title: t('Add image or PDF'), 'aria-label': t('Add image or PDF'), onclick: () => fileInput.click() }, svg(ICON.image, 'width="15" height="15"')),
+        el('button', { class: 'btn primary', type: 'button', onclick: done }, t('Done'))
+      )
+    );
+    inner.append(head, host, fileInput, el('div', { class: 'hint', html: t('Type <code>[[</code> to link to a page or an entry. Drag in or paste images. Saves automatically.') }));
+
+    loadEditor()
+      .then(() => {
+        ed = PGSEditor.create(host, {
+          doc: page.content,
+          placeholder: t('Start writing…'),
+          fileUrl: (name) => fileUrl(name),
+          hasFile: (name) => hasFile(name),
+          pageExists: (name) => !!byName(name) || !!entryByName(name),
+          completions: (embed) => {
+            const pg = pages().filter((p) => p.id !== page.id).map((p) => ({ value: p.title, hint: sections().find((s) => s.id === p.section_id)?.name || '' }));
+            const fl = S.site.files.map((f) => ({ value: f, hint: t('file') }));
+            const en = [...idx().byTitle.values()].map((e) => ({ value: e.title, hint: e.sec.name }));
+            const tb = tables().map((s) => ({ value: s.name, hint: t('table') }));
+            return embed ? [...fl, ...pg] : [...pg, ...tb, ...en, ...fl];
+          },
+          onChange: () => {
+            S.dirty = true;
+            setState(t('Unsaved'));
+            clearTimeout(saveTimer);
+            saveTimer = setTimeout(save, 1200);
+          },
+          onSave: save,
+          onFiles: (files, insert) => uploadAndInsert(files, insert),
+        });
+        ed.focus();
+      })
+      .catch((err) => toast(err.message, true));
+  }
+
+  async function uploadFile(file) {
+    let f = file;
+    let name = file.name || 'fil';
+    if (/^image\.(png|jpe?g|gif|webp)$/i.test(name) || !file.name) {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+      name = `Pasted image ${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+    }
+    if (/^image\/(jpeg|png|webp)$/.test(file.type) && file.size > 2.5e6) {
+      const shrunk = await shrinkImage(file);
+      if (shrunk) {
+        f = shrunk;
+        name = name.replace(/\.[^.]+$/, '') + '.webp';
+      }
+    }
+    if (f.size > 25e6) throw new Error(t('The file is too large (max 25 MB)'));
+    const form = new FormData();
+    form.append('file', f, name);
+    form.append('name', name);
+    const r = await api('files', { method: 'POST', form });
+    if (!S.site.files.includes(r.name)) S.site.files.push(r.name);
+    return r.name;
+  }
+  function shrinkImage(file) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 2400;
+        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * scale);
+        c.height = Math.round(img.height * scale);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(img.src);
+        c.toBlob((b) => resolve(b && b.size < file.size ? b : null), 'image/webp', 0.88);
+      };
+      img.onerror = () => resolve(null);
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  // ================================================================ built-in tables
+  // A table section holds rows that visitors can add (and, if allowed, edit) through a form.
+  // Columns, who may add or edit, and approval are set per table by admins (⋯ → Table settings).
+
+  function safeUrl(u) {
+    u = String(u || '').trim();
+    if (!u) return '';
+    if (/^www\./i.test(u)) u = 'https://' + u;
+    if (/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(u)) u = 'mailto:' + u;
+    try {
+      const p = new URL(u);
+      return ['http:', 'https:', 'mailto:'].includes(p.protocol) ? p.href : '';
+    } catch {
+      return '';
+    }
+  }
+  const linkLabel = (href) => {
+    try {
+      const p = new URL(href);
+      return p.protocol === 'mailto:' ? p.pathname : (p.hostname + p.pathname).replace(/^www\./, '').replace(/\/$/, '');
+    } catch {
+      return href;
+    }
+  };
+  const cols = (sec) => sec.config.columns || [];
+  const colOf = (sec, key) => cols(sec).find((c) => c.key === key);
+  const visibleCols = (sec) => cols(sec).filter((c) => !c.hidden || S.site.admin);
+  const tableState = {}; // section id -> { query, group }
+
+  // One cell value as DOM: links, tags as pills, links to other rows.
+  function valueNode(e, col, { pills = false, max = 0 } = {}) {
+    const v = e.row.data[col.key] || '';
+    if (!v) return null;
+    if (col.type === 'url')
+      return el('span', {}, v.split(/[\s,]+/).filter(Boolean).map(safeUrl).filter(Boolean).map((u, i) => [i ? ', ' : '', el('a', { href: u, target: '_blank', rel: 'noopener', class: 'external' }, linkLabel(u))]));
+    if (col.type === 'email') {
+      const u = safeUrl(v);
+      return u ? el('a', { href: u }, v) : el('span', {}, v);
+    }
+    if (col.type === 'tags' || col.type === 'link') {
+      let vals = splitList(v);
+      const more = max && vals.length > max ? vals.length - max : 0;
+      if (max) vals = vals.slice(0, max);
+      const items = vals.map((val) => {
+        let href = null;
+        if (col.type === 'tags') href = '/tags/' + slugText(col.label) + '/' + slugText(val);
+        else {
+          const target = (idx().bySec.get(col.link_to) || []).find((x) => !x.pending && norm(x.title) === norm(val));
+          if (target) href = target.url;
+        }
+        if (pills) return href ? el('a', { class: 'pill', href }, val) : el('span', { class: 'pill' }, val);
+        return href ? el('a', { href }, val) : el('span', {}, val);
+      });
+      if (pills) return el('span', { class: 'pills' }, items, more ? el('span', { class: 'pill pill-more' }, '+' + more) : null);
+      return el('span', {}, items.map((n, i) => [i ? ', ' : '', n]));
+    }
+    if (col.type === 'long') return el('div', { class: 'long-text' }, v.split(/\n{2,}/).map((para) => el('p', {}, para)));
+    return el('span', {}, v);
+  }
+
+  function groupEntries(sec, list, key) {
+    const byTitle = (a, b) => a.title.localeCompare(b.title, S.site.lang);
+    if (!key) return [['', list.slice().sort(byTitle)]];
+    const groups = new Map();
+    const other = t('Other');
+    for (const e of list) {
+      const keys = splitList(e.row.data[key]);
+      for (const k of keys.length ? keys : [other]) {
+        const found = [...groups.keys()].find((g) => norm(g) === norm(k)) || k;
+        if (!groups.has(found)) groups.set(found, []);
+        groups.get(found).push(e);
+      }
+    }
+    return [...groups.entries()]
+      .sort((a, b) => (a[0] === other) - (b[0] === other) || a[0].localeCompare(b[0], S.site.lang))
+      .map(([k, es]) => [k, es.sort(byTitle)]);
+  }
+
+  function renderTable(inner, sec) {
+    const cfg = sec.config;
+    const admin = S.site.admin;
+    const st = (tableState[sec.id] ||= { query: '', group: 0 });
+    const all = idx().bySec.get(sec.id) || [];
+    const listCols = visibleCols(sec).filter((c) => c.list);
+    if (!listCols.length && cols(sec).length) listCols.push(colOf(sec, cfg.title) || cols(sec)[0]);
+    const groups = [...(cfg.groups || [])];
+    if (!groups.length) groups.push('');
+
+    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
+    const tools = el('div', { class: 'page-tools' });
+    if (cfg.public_add || admin)
+      tools.append(el('button', { class: 'btn primary', type: 'button', onclick: () => rowForm(sec) }, svg(ICON.plus, 'width="15" height="15"'), cfg.add_label || t('Add')));
+    if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Table settings'), 'aria-label': t('Table settings'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
+    head.append(tools);
+    inner.append(head);
+    if (cfg.intro) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
+
+    const pending = all.filter((e) => e.pending);
+    if (admin && pending.length) {
+      const box = el('div', { class: 'pending-box' }, el('h3', {}, t('Waiting for approval ({n})', { n: pending.length })));
+      for (const e of pending)
+        box.append(
+          el(
+            'div',
+            { class: 'pending-row' },
+            el('a', { href: e.url }, e.title),
+            el('span', { class: 'muted' }, listCols.filter((c) => c.key !== cfg.title).map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
+            el('span', { style: { flex: 1 } }),
+            el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')),
+            el('button', { class: 'btn danger', type: 'button', onclick: () => deleteRow(e) }, t('Delete'))
+          )
+        );
+      inner.append(box);
+    }
+
+    const live = all.filter((e) => !e.pending);
+    const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
+    inner.append(search);
+    if (groups.length > 1)
+      inner.append(
+        el(
+          'div',
+          { class: 'group-bar' },
+          el('span', { class: 'group-label' }, t('Group')),
+          el(
+            'div',
+            { class: 'segmented', role: 'group' },
+            groups.map((g, i) =>
+              el('button', { type: 'button', 'aria-pressed': String(i === st.group), onclick: () => { st.group = i; render(); } }, g ? colOf(sec, g)?.label || g : t('Alphabetically'))
+            )
+          )
+        )
+      );
+    const box = el('div', { class: 'groups' });
+    inner.append(box);
+
+    const draw = () => {
+      const q = norm(st.query);
+      const shown = live.filter((e) => !q || q.split(' ').every((w) => norm(visibleCols(sec).map((c) => e.row.data[c.key] || '').join(' ')).includes(w)));
+      box.replaceChildren();
+      if (!shown.length) return box.append(el('p', { class: 'muted' }, live.length ? t('Nothing matches that search.') : t('Nothing here yet.')));
+      const groupKey = groups[st.group] || '';
+      for (const [name, es] of groupEntries(sec, shown, groupKey)) {
+        if (name) box.append(el('h2', { class: 'group-title' }, name));
+        box.append(
+          el(
+            'div',
+            { class: 'table-wrap' },
+            el(
+              'table',
+              { class: 'data' },
+              el('thead', {}, el('tr', {}, listCols.map((c) => el('th', { scope: 'col' }, c.label)))),
+              el(
+                'tbody',
+                {},
+                es.map((e) =>
+                  el(
+                    'tr',
+                    { 'data-href': e.url },
+                    listCols.map((c) =>
+                      el('td', {}, c.key === cfg.title ? el('a', { class: 'row-link', href: e.url }, e.title) : valueNode(e, c, { pills: c.type === 'tags' || c.type === 'link' }))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        );
+        // Phones: compact cards instead of the table.
+        const meta = listCols.filter((c) => c.key !== cfg.title && c.key !== groupKey && c.type !== 'tags' && c.type !== 'long');
+        const chip = listCols.find((c) => c.type === 'tags');
+        box.append(
+          el(
+            'ul',
+            { class: 'cards' },
+            es.map((e) =>
+              el(
+                'li',
+                { class: 'card', 'data-href': e.url },
+                el('a', { class: 'card-title', href: e.url }, e.title),
+                el('span', { class: 'card-meta' }, meta.map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
+                chip ? valueNode(e, chip, { pills: true, max: 3 }) : null
+              )
+            )
+          )
+        );
+      }
+    };
+    search.addEventListener('input', () => {
+      st.query = search.value;
+      draw();
+    });
+    draw();
+  }
+  // A whole table row or card opens the entry (its name is the real link for keyboards and screen readers).
+  document.addEventListener('click', (e) => {
+    const row = e.target.closest('tr[data-href], li[data-href]');
+    if (row && !e.target.closest('a, button')) navigate(row.dataset.href);
+  });
+
+  function renderEntry(inner, right, e) {
+    const sec = e.sec;
+    const cfg = sec.config;
+    const admin = S.site.admin;
+    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, e.title));
+    const tools = el('div', { class: 'page-tools' });
+    if (admin || (cfg.public_edit && !e.pending)) tools.append(el('button', { class: 'btn', type: 'button', onclick: () => rowForm(sec, e) }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')));
+    if (admin) {
+      if (e.pending) tools.append(el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')));
+      tools.append(
+        el('button', { class: 'btn', type: 'button', title: t('More options'), 'aria-label': t('More options'), onclick: (ev) =>
+          showMenu(ev.currentTarget, [
+            { text: t('Change log…'), run: () => changeLog(sec, e) },
+            '-',
+            { text: t('Delete the row'), danger: true, run: () => deleteRow(e) },
+          ]) }, svg(ICON.dots, 'width="16" height="16"'))
+      );
+    }
+    head.append(tools);
+    inner.append(el('p', { class: 'crumb' }, el('a', { href: secUrl(sec) }, sec.name)), head);
+    if (e.pending) inner.append(el('p', { class: 'notice' }, t('This row is waiting for an admin to approve it. Only admins can see it.')));
+
+    const props = el('dl', { class: 'props' });
+    const longs = [];
+    for (const c of visibleCols(sec)) {
+      if (c.key === cfg.title) continue;
+      if (c.type === 'long') {
+        if (e.row.data[c.key]) longs.push(c);
+        continue;
+      }
+      const v = valueNode(e, c);
+      if (v) props.append(el('dt', {}, c.label + (c.hidden ? ' (' + t('admins only') + ')' : '')), el('dd', {}, v));
+    }
+    // Backlinks: rows in other tables that link here, and pages that [[link]] here.
+    const I = idx();
+    const back = new Map();
+    for (const [a, b] of I.links)
+      if (b === e.id) {
+        const from = entryById(a);
+        if (from && from.sec.id !== sec.id) {
+          if (!back.has(from.sec.name)) back.set(from.sec.name, []);
+          back.get(from.sec.name).push(from);
+        }
+      }
+    for (const [label, list] of back) props.append(el('dt', {}, label), el('dd', {}, list.map((x, i) => [i ? ', ' : '', el('a', { href: x.url }, x.title)])));
+    const { out } = linkIndex();
+    const pagesHere = pages().filter((p) => out.get('p' + p.id)?.has(e.id));
+    if (pagesHere.length) props.append(el('dt', {}, t('Mentioned in')), el('dd', {}, pagesHere.map((p, i) => [i ? ', ' : '', el('a', { href: pageUrl(p) }, p.title)])));
+    if (props.children.length) inner.append(props);
+    for (const c of longs) {
+      if (longs.length > 1) inner.append(el('h3', { class: 'long-label' }, c.label));
+      inner.append(valueNode(e, c));
+    }
+    if (e.row.updated_at) inner.append(el('p', { class: 'modified' }, t('Last changed {date}', { date: formatDate(e.row.updated_at) })));
+    if (graphData(e.id, 'local').nodes.length > 1) right.append(renderGraphCard(e.id));
+  }
+
+  function formatDate(v) {
+    const d = new Date(String(v).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z'));
+    return isNaN(d) ? v : d.toLocaleDateString(S.site.lang === 'sv' ? 'sv-SE' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function renderTag(inner, right, tag) {
+    inner.append(el('p', { class: 'crumb' }, el('a', { href: '/tags/' + tag.hub }, tag.hubLabel)), el('h1', { class: 'page-title' }, tag.value));
+    const props = el('dl', { class: 'props' });
+    const bySec = new Map();
+    for (const id of tag.entries) {
+      const e = entryById(id);
+      if (!bySec.has(e.sec.name)) bySec.set(e.sec.name, []);
+      bySec.get(e.sec.name).push(e);
+    }
+    for (const [label, list] of bySec)
+      props.append(el('dt', {}, label), el('dd', {}, list.sort((a, b) => a.title.localeCompare(b.title)).map((x, i) => [i ? ', ' : '', el('a', { href: x.url }, x.title)])));
+    inner.append(props);
+    right.append(renderGraphCard(tag.id));
+  }
+
+  function renderHub(inner, hub) {
+    const items = [...idx().tags.values()].filter((x) => x.hub === hub).sort((a, b) => a.value.localeCompare(b.value, S.site.lang));
+    inner.append(el('h1', { class: 'page-title' }, items[0]?.hubLabel || hub));
+    if (!items.length) return inner.append(el('p', { class: 'muted' }, t('Nothing here yet.')));
+    inner.append(el('ul', { class: 'plain-list' }, items.map((x) => el('li', {}, el('a', { href: x.url }, x.value), el('span', { class: 'muted' }, ' · ' + x.entries.size)))));
+  }
+
+  // ---------- add / edit a row
+  function rowForm(sec, entry = null) {
+    const cfg = sec.config;
+    const admin = S.site.admin;
+    const dlg = el('dialog', { class: 'dlg dlg-wide' });
+    const err = el('div', { class: 'err', role: 'alert' });
+    const inputs = {};
+    const fields = [];
+    for (const c of cols(sec)) {
+      if (c.hidden && !admin && entry) continue; // a visitor editing never sees or changes admin-only columns
+      const value = entry ? entry.row.data[c.key] || '' : '';
+      const id = 'f-' + c.key;
+      let input;
+      if (c.type === 'long') input = el('textarea', { id, rows: 5 });
+      else {
+        const type = c.type === 'email' ? 'email' : c.type === 'date' ? 'date' : 'text';
+        input = el('input', { id, type, inputmode: c.type === 'url' ? 'url' : null });
+        if (c.type === 'tags' || c.type === 'link') {
+          // Suggestions from values already used (tags) or names in the linked table.
+          const opts =
+            c.type === 'link'
+              ? (idx().bySec.get(c.link_to) || []).filter((x) => !x.pending).map((x) => x.title)
+              : [...new Set([...idx().tags.values()].filter((x) => x.hub === slugText(c.label)).map((x) => x.value))];
+          const listId = 'dl-' + c.key;
+          input.setAttribute('list', listId);
+          fields.push(el('datalist', { id: listId }, opts.sort().map((o) => el('option', { value: o }))));
+        }
+      }
+      input.value = value;
+      inputs[c.key] = input;
+      const required = c.required || c.key === cfg.title;
+      if (required) input.required = true;
+      const hint =
+        c.hint ||
+        (c.type === 'tags' ? t('Several values: separate with commas.') : c.type === 'link' ? t('Names from {table}, separated with commas.', { table: sections().find((x) => x.id === c.link_to)?.name || '' }) : c.type === 'url' ? t('A web address starting with https://') : '');
+      fields.push(el('div', { class: 'field' }, el('label', { for: id }, c.label + (required ? ' *' : '') + (c.hidden ? ' (' + t('only admins can see this') + ')' : '')), input, hint ? el('small', {}, hint) : null));
+    }
+    // Honeypot: hidden from people, often filled in by bots.
+    const trap = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off', class: 'hp', 'aria-hidden': 'true' });
+    const submit = el('button', { class: 'btn primary', type: 'submit' }, entry ? t('Save') : t('Add'));
+    const form = el(
+      'form',
+      {
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          err.textContent = '';
+          submit.disabled = true;
+          const data = {};
+          for (const [k, inp] of Object.entries(inputs)) data[k] = inp.value;
+          try {
+            const r = entry
+              ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value } })
+              : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value } });
+            dlg.close();
+            await reload();
+            if (r.pending) toast(t('Thank you! An admin will look at it soon.'));
+            else toast(entry ? t('Saved') : t('Added'));
+            const fresh = idx().entries.get(r.id);
+            if (fresh && !fresh.pending) navigate(fresh.url, { replace: !!entry });
+            else render();
+          } catch (ex) {
+            err.textContent = ex.message;
+            submit.disabled = false;
+          }
+        },
+      },
+      el('h3', {}, entry ? t('Edit "{name}"', { name: entry.title }) : (cfg.add_label || t('Add to {table}', { table: sec.name }))),
+      !admin && !entry && cfg.approval ? el('p', { class: 'settings-intro' }, t('New rows are checked by an admin before they show on the site.')) : null,
+      !admin ? el('p', { class: 'settings-intro' }, t('What you write here is public. Do not add anything about other people without their consent.')) : null,
+      fields,
+      trap,
+      err,
+      el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), submit)
+    );
+    dlg.append(el('div', { class: 'dlg-body' }, form));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    Object.values(inputs)[0]?.focus();
+  }
+
+  async function approveRow(e) {
+    try {
+      await api('rows/' + e.row.id + '/approve', { method: 'POST' });
+      await reload();
+      toast(t('Approved'));
+      render();
+    } catch (ex) {
+      toast(ex.message, true);
+    }
+  }
+  async function deleteRow(e) {
+    const ok = await confirmDlg(t('Delete "{name}"?', { name: e.title }), t('The row is removed. You can undo this in the change log.'), t('Delete'), true);
+    if (!ok) return;
+    await api('rows/' + e.row.id, { method: 'DELETE' });
+    await reload();
+    if (currentRoute().entry || currentRoute().missing) navigate(secUrl(e.sec), { replace: true });
+    else render();
+  }
+
+  // ---------- sections: new, table menu, table settings
+  async function newSectionFlow() {
+    const kind = await dialog({
+      title: t('New section'),
+      text: t('Pages are texts that admins write. A table is a list that visitors can add to, like members, a library or events.'),
+      select: { options: [{ value: 'pages', label: t('Pages') }, { value: 'table', label: t('Table') }], value: 'pages' },
+      confirm: t('Next'),
+    });
+    if (!kind) return;
+    const name = await dialog({ title: kind === 'table' ? t('Name of the table') : t('Section name'), input: { placeholder: kind === 'table' ? t('e.g. Members') : '' }, confirm: t('Create') });
+    if (!name) return;
+    const r = await api('sections', { method: 'POST', body: { name, kind } });
+    S.openSections.add(r.id);
+    saveOpen();
+    await reload();
+    if (kind === 'table') {
+      navigate('/' + r.slug);
+      tableSettings(sections().find((s) => s.id === r.id));
+    } else render();
+  }
+
+  function tableMenu(anchor, sec) {
+    const all = sections();
+    showMenu(anchor, [
+      { text: t('Table settings…'), run: () => tableSettings(sec) },
+      { text: t('Change log…'), run: () => changeLog(sec) },
+      '-',
+      { text: t('Import CSV…'), run: () => importCsv(sec) },
+      { text: t('Download as CSV'), run: () => exportCsv(sec) },
+      '-',
+      { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
+      { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
+      '-',
+      {
+        text: t('Delete the table'),
+        danger: true,
+        run: async () => {
+          const n = (idx().bySec.get(sec.id) || []).length;
+          const typed = await dialog({
+            title: t('Delete "{name}"?', { name: sec.name }),
+            text: t('The table and all its {n} rows are deleted for good. Download a CSV first if you may need them. Type the name of the table to confirm.', { n }),
+            input: { placeholder: sec.name },
+            confirm: t('Delete'),
+            danger: true,
+          });
+          if (!typed || norm(typed) !== norm(sec.name)) return;
+          await api('sections/' + sec.id, { method: 'DELETE' });
+          await reload();
+          navigate('/', { replace: true });
+        },
+      },
+    ]);
+  }
+
+  const COLUMN_TYPES = () => [
+    { value: 'text', label: t('Short text') },
+    { value: 'long', label: t('Long text') },
+    { value: 'url', label: t('Web address') },
+    { value: 'email', label: t('Email') },
+    { value: 'tags', label: t('Tags (shared, comma-separated)') },
+    { value: 'link', label: t('Link to another table') },
+    { value: 'date', label: t('Date') },
+  ];
+
+  function tableSettings(sec) {
+    const cfg = JSON.parse(JSON.stringify(sec.config || {}));
+    cfg.columns = cfg.columns || [];
+    const dlg = el('dialog', { class: 'dlg dlg-xl' });
+    const err = el('div', { class: 'err' });
+    const name = el('input', { value: sec.name, required: true });
+    const intro = el('textarea', { rows: 3, placeholder: t('Optional text above the table. Markdown and [[links]] work.') });
+    intro.value = cfg.intro || '';
+    const addLabel = el('input', { value: cfg.add_label || '', placeholder: t('Add') });
+    const check = (label, on, hint) => {
+      const box = el('input', { type: 'checkbox' });
+      box.checked = !!on;
+      return [box, el('label', { class: 'check-row' }, box, el('span', {}, label, hint ? el('small', {}, hint) : null))];
+    };
+    const [pubAdd, pubAddRow] = check(t('Visitors can add rows'), cfg.public_add, t('Anyone can add a row through a form, within the limits in Settings.'));
+    const [approval, approvalRow] = check(t('New rows need approval'), cfg.approval, t('Rows from visitors are hidden until an admin approves them.'));
+    const [pubEdit, pubEditRow] = check(t('Visitors can edit rows'), cfg.public_edit, t('Like an open spreadsheet. Every change is logged and can be undone.'));
+
+    const colBox = el('div', { class: 'col-editor' });
+    const titleSel = el('select');
+    const groupBox = el('div', { class: 'group-pick' });
+    const others = tables().filter((x) => x.id !== sec.id || true);
+    const drawCols = () => {
+      colBox.replaceChildren(
+        el('div', { class: 'col-row col-head' }, el('span', {}, t('Column')), el('span', {}, t('Type')), el('span', { title: t('Show in the list') }, t('List')), el('span', { title: t('Must be filled in') }, t('Required')), el('span', { title: t('Only admins can see it') }, t('Private')), el('span'))
+      );
+      cfg.columns.forEach((c, i) => {
+        const label = el('input', { value: c.label, 'aria-label': t('Column name'), oninput: (e) => (c.label = e.target.value) });
+        const type = el('select', { 'aria-label': t('Type'), onchange: (e) => { c.type = e.target.value; drawCols(); } }, COLUMN_TYPES().map((o) => el('option', { value: o.value, selected: o.value === c.type }, o.label)));
+        const tick = (key) => {
+          const b = el('input', { type: 'checkbox', onchange: (e) => (c[key] = e.target.checked) });
+          b.checked = !!c[key];
+          return b;
+        };
+        const row = el(
+          'div',
+          { class: 'col-row' },
+          label,
+          type,
+          tick('list'),
+          tick('required'),
+          tick('hidden'),
+          el(
+            'span',
+            { class: 'col-btns' },
+            iconBtn('chev', t('Move down'), () => {
+              if (i < cfg.columns.length - 1) [cfg.columns[i], cfg.columns[i + 1]] = [cfg.columns[i + 1], cfg.columns[i]];
+              drawCols();
+            }, 'rot90'),
+            iconBtn('close', t('Remove column'), () => {
+              cfg.columns.splice(i, 1);
+              drawCols();
+            })
+          )
+        );
+        colBox.append(row);
+        if (c.type === 'link')
+          colBox.append(
+            el(
+              'div',
+              { class: 'col-sub' },
+              t('Links to'),
+              ' ',
+              el(
+                'select',
+                { onchange: (e) => (c.link_to = parseInt(e.target.value, 10)) },
+                el('option', { value: '' }, '—'),
+                others.map((o) => el('option', { value: o.id, selected: o.id === c.link_to }, o.name))
+              )
+            )
+          );
+      });
+      colBox.append(
+        el('button', { class: 'btn', type: 'button', onclick: () => { cfg.columns.push({ key: '', label: t('New column'), type: 'text', list: false }); drawCols(); } }, svg(ICON.plus, 'width="14" height="14"'), t('Add column'))
+      );
+      // Title column and grouping choices follow the column list.
+      titleSel.replaceChildren(...cfg.columns.map((c) => el('option', { value: c.key || c.label, selected: (c.key || c.label) === cfg.title }, c.label)));
+      groupBox.replaceChildren(
+        ...[{ key: '', label: t('Alphabetically') }, ...cfg.columns.filter((c) => ['text', 'tags', 'link'].includes(c.type))].map((c) => {
+          const key = c.key === '' ? '' : c.key || c.label;
+          const b = el('input', { type: 'checkbox', onchange: (e) => {
+            cfg.groups = (cfg.groups || []).filter((g) => g !== key);
+            if (e.target.checked) cfg.groups.push(key);
+          } });
+          b.checked = (cfg.groups || []).includes(key);
+          return el('label', { class: 'check-inline' }, b, c.label);
+        })
+      );
+    };
+    drawCols();
+
+    const field = (label, input, hint) => el('div', { class: 'field' }, el('label', {}, label), input, hint ? el('small', {}, hint) : null);
+    const form = el(
+      'form',
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          // New columns get their key from the label on the server; keep the title/group choices pointing at them.
+          for (const c of cfg.columns) if (!c.key) c.key = slugText(c.label).replace(/-/g, '_');
+          const tsel = titleSel.value;
+          cfg.title = cfg.columns.find((c) => c.key === tsel || c.label === tsel)?.key || cfg.columns[0]?.key;
+          cfg.groups = (cfg.groups || []).map((g) => (g === '' ? '' : cfg.columns.find((c) => c.key === g || c.label === g)?.key)).filter((g) => g !== undefined);
+          const body = {
+            name: name.value,
+            config: { ...cfg, intro: intro.value, add_label: addLabel.value, public_add: pubAdd.checked, public_edit: pubEdit.checked, approval: approval.checked },
+          };
+          try {
+            const r = await api('sections/' + sec.id, { method: 'PATCH', body });
+            dlg.close();
+            await reload();
+            navigate('/' + r.slug, { replace: true });
+            toast(t('Settings saved'));
+          } catch (ex) {
+            err.textContent = ex.message;
+          }
+        },
+      },
+      el('h3', {}, t('Table settings')),
+      field(t('Name'), name),
+      field(t('Text above the table'), intro),
+      el('h4', { class: 'settings-sub' }, t('Columns')),
+      el('p', { class: 'settings-intro' }, t('Renaming a column keeps its data. Removing a column hides its data; add it back with the same name to see it again.')),
+      colBox,
+      field(t('Name column'), titleSel, t('Names each row: its page title, and what [[links]] match.')),
+      el('div', { class: 'field' }, el('label', {}, t('Group buttons')), groupBox, el('small', {}, t('The ways visitors can group the list. The first one ticked is the default.'))),
+      el('h4', { class: 'settings-sub' }, t('Visitors')),
+      pubAddRow,
+      approvalRow,
+      pubEditRow,
+      field(t('Text on the add button'), addLabel),
+      err,
+      el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
+    );
+    dlg.append(el('div', { class: 'dlg-body' }, form));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  // ---------- change log and undo
+  async function changeLog(sec, onlyEntry = null) {
+    let list;
+    try {
+      list = await api('changes?section=' + sec.id);
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
+    if (onlyEntry) list = list.filter((c) => c.row_id === onlyEntry.row.id);
+    const dlg = el('dialog', { class: 'dlg dlg-wide' });
+    const titleOf = (c) => {
+      const d = (c.after && c.after.data) || (c.before && c.before.data) || {};
+      return d[sec.config.title] || '#' + c.row_id;
+    };
+    const ACTION = { add: t('added'), edit: t('edited'), delete: t('deleted'), approve: t('approved'), undo: t('undid a change to') };
+    const diff = (c) => {
+      const a = (c.before && c.before.data) || {};
+      const b = (c.after && c.after.data) || {};
+      if (c.action !== 'edit' && c.action !== 'undo') return '';
+      return cols(sec)
+        .filter((col) => (a[col.key] || '') !== (b[col.key] || ''))
+        .map((col) => `${col.label}: "${(a[col.key] || '').slice(0, 60)}" → "${(b[col.key] || '').slice(0, 60)}"`)
+        .join('; ');
+    };
+    const body = el('div', { class: 'log-list' });
+    const draw = () => {
+      body.replaceChildren();
+      if (!list.length) body.append(el('p', { class: 'muted' }, t('No changes yet.')));
+      for (const c of list) {
+        const who = c.by_admin || t('Visitor {id}', { id: (c.visitor || '').slice(0, 6) });
+        body.append(
+          el(
+            'div',
+            { class: 'log-row' + (c.undone ? ' undone' : '') },
+            el('div', { class: 'log-main' }, el('small', { class: 'muted' }, formatDate(c.at) + ' ' + String(c.at).slice(11, 16)), el('div', {}, el('b', {}, who), ' ', ACTION[c.action] || c.action, ' ', el('i', {}, titleOf(c))), diff(c) ? el('small', { class: 'log-diff' }, diff(c)) : null),
+            el(
+              'div',
+              { class: 'log-btns' },
+              c.undone || c.action === 'undo'
+                ? el('small', { class: 'muted' }, c.undone ? t('undone') : '')
+                : el('button', { class: 'btn', type: 'button', onclick: async () => {
+                    try {
+                      await api('changes/' + c.id + '/undo', { method: 'POST' });
+                      c.undone = true;
+                      draw();
+                      await reload();
+                      toast(t('Undone'));
+                    } catch (ex) {
+                      toast(ex.message, true);
+                    }
+                  } }, t('Undo')),
+              c.visitor && !c.undone
+                ? el('button', { class: 'btn danger', type: 'button', title: t('Undo every change this visitor made, in all tables'), onclick: async () => {
+                    const ok = await confirmDlg(t('Undo everything from this visitor?'), t('Every change by visitor {id} is undone, newest first.', { id: c.visitor.slice(0, 6) }), t('Undo all'), true);
+                    if (!ok) return;
+                    const r = await api('changes/undo-visitor', { method: 'POST', body: { visitor: c.visitor } });
+                    dlg.close();
+                    await reload();
+                    render();
+                    toast(t('{n} changes undone', { n: r.undone }));
+                  } }, t('Undo all from visitor'))
+                : null
+            )
+          )
+        );
+      }
+    };
+    draw();
+    dlg.append(
+      el(
+        'div',
+        { class: 'dlg-body' },
+        el('h3', {}, onlyEntry ? t('Changes to "{name}"', { name: onlyEntry.title }) : t('Change log: {name}', { name: sec.name })),
+        el('p', { class: 'settings-intro' }, t('Every addition, edit and deletion, newest first. Undo puts a row back the way it was before that change.')),
+        body,
+        el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); render(); } }, t('Close')))
+      )
+    );
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  // ---------- CSV import / export (moving from a spreadsheet, and backups)
+  function parseCSV(text) {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"') {
+          if (text[i + 1] === '"') {
+            cell += '"';
+            i++;
+          } else q = false;
+        } else cell += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') {
+        row.push(cell);
+        cell = '';
+      } else if (c === '\n' || c === '\r') {
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = '';
+      } else cell += c;
+    }
+    if (cell !== '' || row.length) {
+      row.push(cell);
+      rows.push(row);
+    }
+    return rows.filter((r) => r.some((x) => x.trim()));
+  }
+
+  function importCsv(sec) {
+    const input = el('input', { type: 'file', accept: '.csv,text/csv', style: { display: 'none' } });
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      input.remove();
+      if (!file) return;
+      const rows = parseCSV(await file.text());
+      // The header row is the first row whose cells match column names (spreadsheets often have an instruction row first).
+      const names = cols(sec).map((c) => norm(c.label));
+      let h = rows.findIndex((r) => r.filter((x) => names.includes(norm(x))).length >= 1);
+      if (h < 0) return toast(t('No column names in the file match this table. Rename the columns to match first.'), true);
+      const header = rows[h].map((x) => cols(sec).find((c) => norm(c.label) === norm(x) || c.key === norm(x))?.key || null);
+      const data = rows.slice(h + 1).map((r) => Object.fromEntries(header.map((k, i) => [k, r[i] || '']).filter(([k]) => k)));
+      const matched = header.filter(Boolean).length;
+      const ok = await confirmDlg(
+        t('Import {n} rows?', { n: data.length }),
+        t('{m} of the file’s {c} columns match this table and will be imported; the rest are skipped. Rows without a name are skipped.', { m: matched, c: header.length }),
+        t('Import')
+      );
+      if (!ok) return;
+      let added = 0;
+      let skipped = 0;
+      try {
+        for (let i = 0; i < data.length; i += 200) {
+          const r = await api('tables/' + sec.id + '/import', { method: 'POST', body: { rows: data.slice(i, i + 200) } });
+          added += r.added;
+          skipped += r.skipped;
+        }
+      } catch (ex) {
+        toast(ex.message, true);
+      }
+      await reload();
+      render();
+      toast(t('{a} rows imported, {s} skipped', { a: added, s: skipped }));
+    });
+    document.body.append(input);
+    input.click();
+  }
+
+  function exportCsv(sec) {
+    const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const lines = [cols(sec).map((c) => q(c.label)).join(',')];
+    for (const e of idx().bySec.get(sec.id) || []) lines.push(cols(sec).map((c) => q(e.row.data[c.key])).join(','));
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: slugText(sec.name) + '.csv' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  // ================================================================ page history and recently deleted
+  async function showHistory(p) {
+    let h;
+    try {
+      h = await api('pages/' + p.id + '/history');
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
+    const dlg = el('dialog', { class: 'dlg dlg-xl' });
+    const preview = el('div', { class: 'markdown history-preview' });
+    const list = el('div', { class: 'history-list' });
+    let chosen = null;
+    const restoreBtn = el('button', { class: 'btn primary', type: 'button', disabled: true, onclick: async () => {
+      if (!chosen) return;
+      await api('pages/' + p.id + '/restore', { method: 'POST', body: { revision: chosen.id } });
+      dlg.close();
+      await reload();
+      render();
+      toast(t('Restored. The version you replaced is saved in the history too.'));
+    } }, t('Restore this version'));
+    const show = (rev, btn) => {
+      chosen = rev;
+      list.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+      preview.innerHTML = renderMarkdown((rev || h.current).content).html;
+      restoreBtn.disabled = !rev;
+    };
+    const cur = el('button', { type: 'button', class: 'active', onclick: (e) => show(null, e.currentTarget) }, el('b', {}, t('Current version')), el('small', {}, formatDate(h.current.updated_at)));
+    list.append(cur);
+    for (const r of h.revisions)
+      list.append(el('button', { type: 'button', onclick: (e) => show(r, e.currentTarget) }, el('span', {}, formatDate(r.saved_at) + ' ' + String(r.saved_at).slice(11, 16)), el('small', {}, r.saved_by || '')));
+    if (!h.revisions.length) list.append(el('p', { class: 'muted' }, t('No earlier versions yet. A version is saved each time someone starts a new round of edits.')));
+    show(null, cur);
+    dlg.append(
+      el(
+        'div',
+        { class: 'dlg-body' },
+        el('h3', {}, t('History: {name}', { name: p.title })),
+        el('div', { class: 'history' }, list, preview),
+        el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Close')), restoreBtn)
+      )
+    );
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  async function showTrash() {
+    let list;
+    try {
+      list = await api('trash');
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
+    const dlg = el('dialog', { class: 'dlg dlg-wide' });
+    const body = el('div', { class: 'log-list' });
+    if (!list.length) body.append(el('p', { class: 'muted' }, t('Nothing has been deleted.')));
+    for (const r of list)
+      body.append(
+        el(
+          'div',
+          { class: 'log-row' },
+          el('div', { class: 'log-main' }, el('b', {}, r.title), el('small', { class: 'muted' }, t('Deleted {date} by {who}', { date: formatDate(r.saved_at), who: r.saved_by || '?' }))),
+          el('div', { class: 'log-btns' }, el('button', { class: 'btn', type: 'button', onclick: async () => {
+            const res = await api('trash/' + r.id + '/restore', { method: 'POST' });
+            dlg.close();
+            await reload();
+            navigate('/' + res.slug);
+            toast(t('Restored'));
+          } }, t('Restore')))
+        )
+      );
+    dlg.append(
+      el(
+        'div',
+        { class: 'dlg-body' },
+        el('h3', {}, t('Recently deleted')),
+        el('p', { class: 'settings-intro' }, t('Deleted pages can be restored here. Deleted table rows are restored from the table’s change log.')),
+        body,
+        el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Close')))
+      )
+    );
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  // ---------------------------------------------------------------- boot
+  (async function boot() {
+    if (!S.site) {
+      try {
+        await reload();
+      } catch (err) {
+        app.textContent = t('Could not load the page.');
+        return;
+      }
+    }
+    render();
+    if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+  })();
+})();
