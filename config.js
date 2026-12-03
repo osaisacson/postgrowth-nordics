@@ -142,6 +142,13 @@ window.SITE_CONFIG = {
    * in the sheet, update its `column` here to match.
    */
   // Table columns can take a `width` so tables in different groups line up.
+  //
+  // On phones each row is shown as a compact card instead of a table, with no column names:
+  //   card.title  the bold first line (defaults to `title`)
+  //   card.meta   columns shown as one small grey line under it, joined with " · "
+  //   card.chips  a column shown as tags at the bottom
+  // Columns not named in `card` are left off the card; the full details are one tap away.
+  // A meta column that is the current grouping is skipped, since the group heading already says it.
   sections: [
     {
       id: "library",
@@ -158,6 +165,7 @@ window.SITE_CONFIG = {
         { label: "Title", column: "Title", width: "46%" },
         { label: "Topics", column: "Topics", chips: true },
       ],
+      card: { title: "Title", meta: ["Reference"], chips: "Topics" },
       groups: [
         { label: "Alphabetically" },
         { label: "Topics", column: "Topics" },
@@ -220,6 +228,7 @@ window.SITE_CONFIG = {
         { label: "Topics", column: "Topics", chips: true },
         { label: "Email", column: "Email", width: "21%" },
       ],
+      card: { title: "Name", meta: ["Affiliations", "Country"], chips: "Topics" },
       groups: [
         { label: "Country", column: "Country" },
         { label: "Affiliation", column: "Affiliations" },

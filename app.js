@@ -548,20 +548,47 @@
 
   // ----- list pages (tables) -----
 
+  function pillsHTML(section, row, column, max) {
+    const values = splitList(get(row, column));
+    if (!values.length) return "";
+    const shown = max ? values.slice(0, max) : values;
+    const more = values.length - shown.length;
+    return `<span class="pills">${shown.map((v) => {
+      const id = relTarget(section, row, column, v);
+      return id ? `<a class="pill" href="${esc("#/" + id)}">${esc(v)}</a>` : `<span class="pill">${esc(v)}</span>`;
+    }).join("")}${more > 0 ? `<span class="pill pill-more">+${more}</span>` : ""}</span>`;
+  }
+
   function cellHTML(section, row, col) {
     const value = get(row, col.column);
     if (norm(col.column) === norm(section.title)) return `<a class="row-link" href="${esc("#/" + row.__id)}">${esc(value)}</a>`;
-    if (col.chips) {
-      if (!splitList(value).length) return "";
-      return `<span class="pills">${splitList(value).map((v) => {
-        const id = relTarget(section, row, col.column, v);
-        return id ? `<a class="pill" href="${esc("#/" + id)}">${esc(v)}</a>` : `<span class="pill">${esc(v)}</span>`;
-      }).join("")}</span>`;
-    }
+    if (col.chips) return pillsHTML(section, row, col.column);
     return esc(value);
   }
 
-  function tableHTML(section, rows) {
+  // Phones: one compact card per row, no column names (see `card` in config.js).
+  function cardSpec(section) {
+    const cols = section.table || [];
+    const c = section.card || {};
+    return {
+      title: c.title || section.title,
+      meta: c.meta || cols.filter((x) => !x.chips && norm(x.column) !== norm(section.title)).map((x) => x.column),
+      chips: c.chips || (cols.find((x) => x.chips) || {}).column,
+    };
+  }
+
+  function cardsHTML(section, rows, group) {
+    const spec = cardSpec(section);
+    const meta = spec.meta.filter((m) => !(group && group.column && norm(m) === norm(group.column)));
+    return `<ul class="cards">${rows.map((r) => {
+      const href = esc("#/" + r.__id);
+      const title = get(r, spec.title) || get(r, section.title);
+      const line = meta.map((m) => get(r, m)).filter(Boolean).map(esc).join(" · ");
+      return `<li class="card" data-href="${href}"><a class="card-title" href="${href}">${esc(title)}</a>${line ? `<span class="card-meta">${line}</span>` : ""}${spec.chips ? pillsHTML(section, r, spec.chips, 3) : ""}</li>`;
+    }).join("")}</ul>`;
+  }
+
+  function tableHTML(section, rows, group) {
     if (section.list) {
       return `<ul class="plain-list">${rows.map((r) => `<li><a class="row-link" href="${esc("#/" + r.__id)}">${esc(get(r, section.title))}</a></li>`).join("")}</ul>`;
     }
@@ -569,7 +596,7 @@
       <colgroup>${section.table.map((c) => `<col${c.width ? ` style="width:${esc(c.width)}"` : ""}>`).join("")}</colgroup>
       <thead><tr>${section.table.map((c) => `<th scope="col">${esc(c.label)}</th>`).join("")}</tr></thead>
       <tbody>${rows.map((r) => `<tr data-href="${esc("#/" + r.__id)}">${section.table.map((c) => `<td${norm(c.column) === norm(section.title) ? ' class="is-title"' : ""} data-label="${esc(c.label)}">${cellHTML(section, r, c)}</td>`).join("")}</tr>`).join("")}</tbody>
-    </table></div>`;
+    </table></div>${cardsHTML(section, rows, group)}`;
   }
 
   function groupRows(section, rows, group) {
@@ -610,7 +637,7 @@
       const box = $main().querySelector(".groups");
       if (!rows.length) { box.innerHTML = d.loading ? "" : `<p class="muted">${d.rows.length ? "Nothing matches that search." : "Nothing here yet."}</p>`; return; }
       box.innerHTML = groupRows(section, rows, groups[state.group])
-        .map(([name, rs]) => `${name ? `<h2 class="group-title">${esc(name)}</h2>` : ""}${tableHTML(section, rs)}`).join("");
+        .map(([name, rs]) => `${name ? `<h2 class="group-title">${esc(name)}</h2>` : ""}${tableHTML(section, rs, groups[state.group])}`).join("");
     };
     $main().querySelector(".table-search").addEventListener("input", (e) => { state.query = e.target.value; draw(); });
     $main().querySelectorAll(".segmented button").forEach((b) => b.addEventListener("click", () => {
@@ -621,9 +648,9 @@
     draw();
   }
 
-  // whole table row opens the item (the name cell is the real link for keyboards and screen readers)
+  // a whole table row or card opens the item (its name is the real link for keyboards and screen readers)
   document.addEventListener("click", (e) => {
-    const tr = e.target.closest("tr[data-href]");
+    const tr = e.target.closest("tr[data-href], li[data-href]");
     if (!tr || e.target.closest("a")) return;
     location.hash = tr.dataset.href;
   });

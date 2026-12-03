@@ -133,6 +133,7 @@ a.pill:hover { border-color: var(--accent); color: var(--accent); }
 .plain-list { list-style: none; padding: 0; margin: 12px 0 0; font-family: var(--serif); font-size: .9rem; }
 .plain-list li { padding: 11px 16px; border-bottom: 1px solid #eeeeee; }
 .plain-list li:last-child { border-bottom: 0; }
+.cards { display: none; }
 
 /* item pages: property box, description under it */
 .props { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 18px 32px; background: #fafafa; border: 1px solid #e3e3e3; border-radius: 4px; padding: 20px 24px; margin: 8px 0 24px; font-family: var(--serif); font-size: .9rem; }
@@ -184,18 +185,17 @@ a.pill:hover { border-color: var(--accent); color: var(--accent); }
   .segmented button { white-space: nowrap; padding: 8px 14px; flex: none; }
   .group-title { margin-top: 32px; padding-bottom: 10px; }
 
-  /* tables become one card per row, each value with its column name */
-  .table-wrap { overflow: visible; margin-top: 0; }
-  table.data, table.data tbody, table.data tr, table.data td { display: block; width: auto; }
-  table.data colgroup, table.data thead { display: none; }
-  table.data { font-size: .92rem; }
-  table.data tr { padding: 14px 0; border-bottom: 1px solid #eeeeee; }
-  table.data tbody tr:hover { background: none; }
-  table.data td { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; padding: 3px 0; border: 0; }
-  table.data td::before { content: attr(data-label); font-size: .68rem; letter-spacing: .08em; text-transform: uppercase; color: #8a8a8a; padding-top: 3px; overflow-wrap: normal; }
-  table.data td:empty { display: none; }
-  table.data td.is-title { display: block; font-size: 1.05rem; font-weight: 700; padding-bottom: 6px; }
-  table.data td.is-title::before { content: none; }
+  /* tables become compact cards: name first, a grey detail line, a few tags, the whole card opens the item */
+  .table-wrap { display: none; }
+  .cards { display: block; list-style: none; margin: 4px 0 0; padding: 0; font-family: var(--serif); }
+  .card { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 14px 28px 14px 0; border-bottom: 1px solid #eeeeee; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .card:active { background: var(--soft); }
+  .card::after { content: ""; position: absolute; right: 6px; top: 50%; width: 7px; height: 7px; margin-top: -4px; border-top: 1.5px solid #b5b5b5; border-right: 1.5px solid #b5b5b5; transform: rotate(45deg); }
+  .card-title { color: var(--text); text-decoration: none; font-weight: 600; font-size: 1.02rem; line-height: 1.35; }
+  .card-meta { color: var(--muted); font-family: var(--font); font-size: .86rem; line-height: 1.4; }
+  .card .pills { margin-top: 4px; gap: 5px; }
+  .card .pill { font-size: .78rem; padding: 0 9px; }
+  .pill-more { background: none; border-color: transparent; color: var(--muted); padding-left: 2px; }
   .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .plain-list li { padding: 0; }
   .plain-list li a { display: block; padding: 12px 4px; }
