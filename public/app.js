@@ -153,6 +153,73 @@
     IDX_FOR = S.site;
     return IDX;
   }
+  // Shared option lists (like the old "Lists" sheet): one list per tag column name, e.g. Topics or Country.
+  // A list holds the values an admin added on the Lists page, plus every value already in use.
+  function sharedLists() {
+    let saved = {};
+    try { saved = JSON.parse((S.site.settings && S.site.settings.lists) || '{}') || {}; } catch {}
+    const out = {};
+    for (const sec of tables()) for (const c of sec.config.columns || []) if (c.type === 'tags') out[slugText(c.label)] ||= { label: c.label, saved: [], used: [] };
+    for (const [hub, vals] of Object.entries(saved)) if (out[hub]) out[hub].saved = vals.slice();
+    for (const tg of idx().tags.values()) if (out[tg.hub]) out[tg.hub].used.push(tg.value);
+    for (const l of Object.values(out)) {
+      const seen = new Set();
+      l.values = [...l.saved, ...l.used].filter((v) => !seen.has(norm(v)) && seen.add(norm(v))).sort((a, b) => a.localeCompare(b, S.site.lang));
+    }
+    return out;
+  }
+  function colOptions(c) {
+    if (c.type === 'link') return (idx().bySec.get(c.link_to) || []).filter((x) => !x.pending).map((x) => x.title).sort((a, b) => a.localeCompare(b, S.site.lang));
+    if (c.type === 'tags') return (sharedLists()[slugText(c.label)] || { values: [] }).values;
+    return [];
+  }
+  // A drop-down under a tag or link field: pick an existing value or keep typing a new one.
+  // Several values are separated by commas; the list suggests for the part after the last comma.
+  function attachPicker(input, c) {
+    let menu = null, items = [], at = -1;
+    const parts = () => input.value.split(',');
+    const current = () => parts().pop().trim();
+    const close = () => { menu?.remove(); menu = null; at = -1; };
+    const choose = (v) => {
+      const p = parts(); p.pop();
+      input.value = [...p.map((x) => x.trim()).filter(Boolean), v].join(', ') + ', ';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      open();
+    };
+    const open = () => {
+      const q = norm(current());
+      const chosen = new Set(parts().slice(0, -1).map((x) => norm(x.trim())));
+      const all = colOptions(c).filter((o) => !chosen.has(norm(o)));
+      items = all.filter((o) => !q || norm(o).includes(q)).slice(0, 60);
+      close();
+      const typed = current();
+      const isNew = typed && !colOptions(c).some((o) => norm(o) === norm(typed));
+      if (!items.length && !isNew) return;
+      menu = el('ul', { class: 'picker', role: 'listbox' });
+      items.forEach((o, i) => menu.append(el('li', { role: 'option', onmousedown: (e) => { e.preventDefault(); choose(o); } }, o)));
+      if (isNew && c.type === 'tags') menu.append(el('li', { class: 'picker-new', onmousedown: (e) => { e.preventDefault(); choose(typed); } }, t('Add new: {value}', { value: typed })));
+      const r = input.getBoundingClientRect();
+      Object.assign(menu.style, { left: r.left + 'px', top: r.bottom + 2 + 'px', minWidth: Math.max(r.width, 180) + 'px' });
+      document.body.append(menu);
+    };
+    const mark = () => menu && [...menu.children].forEach((li, i) => li.classList.toggle('on', i === at));
+    input.setAttribute('autocomplete', 'off');
+    input.addEventListener('focus', () => { if (input.readOnly) return; open(); window.addEventListener('scroll', close, true); });
+    input.addEventListener('input', (e) => { if (e.isTrusted) open(); });
+    input.addEventListener('blur', () => {
+      close();
+      window.removeEventListener('scroll', close, true);
+      input.value = input.value.replace(/[,\s]+$/, '');
+    });
+    input.addEventListener('keydown', (e) => {
+      if (!menu) return;
+      const n = menu.children.length;
+      if (e.key === 'ArrowDown') { at = (at + 1) % n; mark(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { at = (at - 1 + n) % n; mark(); e.preventDefault(); }
+      else if (e.key === 'Escape') { close(); e.stopPropagation(); }
+      else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); e.stopPropagation(); menu.children[at].dispatchEvent(new MouseEvent('mousedown')); }
+    });
+  }
   const entryByName = (name) => idx().byTitle.get(norm(name)) || null;
   const entryById = (id) => (String(id).startsWith('r') ? idx().entries.get(parseInt(String(id).slice(1), 10)) : null);
   const hasFile = (name) => S.site.files.some((f) => norm(f) === norm(name));
@@ -327,6 +394,7 @@
     if (path === 'admin/reset') return { reset: true };
     if (!path) return { page: home() };
     if (path === 'map') return { map: true };
+    if (path === 'lists' && S.site.admin) return { lists: true };
     const pg = pages().find((p) => p.slug === path) || pages().find((p) => p.slug.toLowerCase() === path.toLowerCase());
     if (pg) return { page: pg };
     const [a, b, c] = path.split('/');
@@ -401,10 +469,10 @@
       return renderLogin();
     }
     const page = route.page;
-    const heading = route.map ? t('Full map') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
+    const heading = route.map ? t('Full map') : route.lists ? t('Shared lists') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
     document.title = heading ? `${heading} - ${S.site.title}` : S.site.title;
     const editing = page && S.editing === page.id && S.site.admin;
-    const wide = !!(route.table || route.hub || route.map);
+    const wide = !!(route.table || route.hub || route.map || route.lists);
 
     const layout = el('div', { class: 'layout' + (editing ? ' editing' : '') + (wide ? ' wide' : '') });
     const topbar = el(
@@ -423,6 +491,8 @@
 
     if (route.map) {
       renderMap(inner);
+    } else if (route.lists) {
+      renderLists(inner);
     } else if (route.table) {
       renderTable(inner, route.table);
     } else if (route.entry) {
@@ -545,6 +615,7 @@
           { class: 'admin-foot' },
           el('span', { class: 'badge' }, t('Admin')),
           el('button', { type: 'button', onclick: manageAdmins }, t('Admins')),
+          el('button', { type: 'button', onclick: () => navigate('/lists') }, t('Shared lists')),
           el('button', { type: 'button', onclick: showTrash }, t('Recently deleted')),
           el('button', { type: 'button', onclick: myAccount }, t('My account')),
           el('button', { type: 'button', onclick: siteSettings }, t('Settings')),
@@ -1792,6 +1863,79 @@
       .map(([k, es]) => [k, es.sort(byTitle)]);
   }
 
+  // ---------- shared option lists (/lists, admins only)
+  // Like the old "Lists" sheet: one column of options per tag column name (Topics, Country, ...).
+  // Everyone picks from these when filling in a table, and can type a new value, which then joins the list.
+  function renderLists(inner) {
+    inner.append(
+      el('h1', { class: 'page-title' }, t('Shared lists')),
+      el('p', { class: 'lead' }, t('The options people can pick from in tag columns. A column with the same name in several tables shares one list. New values typed into a table are added here automatically. Renaming a value here changes it in every row that uses it.'))
+    );
+    const lists = sharedLists();
+    const status = el('p', { class: 'sheet-status', 'aria-live': 'polite' });
+    inner.append(status);
+    const say = (m, err) => { status.textContent = m; status.classList.toggle('err', !!err); };
+    const savedAll = () => Object.fromEntries(Object.entries(sharedLists()).map(([h, l]) => [h, l.saved]));
+    const uses = (hub, v) => [...idx().tags.values()].find((x) => x.hub === hub && norm(x.value) === norm(v))?.entries.size || 0;
+    const run = async (fn) => {
+      say(t('Saving…'));
+      try { await fn(); await reload(); render(); } catch (ex) { say(ex.message, true); }
+    };
+    const grid = el('div', { class: 'lists-grid' });
+    inner.append(grid);
+    if (!Object.keys(lists).length) grid.append(el('p', {}, t('There are no tag columns yet. Give a table column the type "Tags" and its list shows here.')));
+    for (const [hub, l] of Object.entries(lists)) {
+      const tbody = el('tbody');
+      for (const v of l.values) {
+        const n = uses(hub, v);
+        const input = el('input', { class: 'cell', value: v, 'aria-label': l.label });
+        input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
+        input.addEventListener('change', () => {
+          const to = input.value.trim();
+          if (!to || to === v) return (input.value = v);
+          run(async () => {
+            if (n) await api('lists/rename', { method: 'POST', body: { hub, from: v, to } });
+            const all = savedAll();
+            const cur = all[hub] || [];
+            all[hub] = cur.some((x) => norm(x) === norm(v)) ? cur.map((x) => (norm(x) === norm(v) ? to : x)) : [...cur, to];
+            await api('lists', { method: 'PATCH', body: { lists: all } });
+          });
+        });
+        const del = n
+          ? el('span', { class: 'muted small', title: t('Used in {n} rows. Rename it, or remove it from those rows, to take it off the list.', { n }) }, String(n))
+          : iconBtn('close', t('Remove from the list'), () =>
+              run(async () => {
+                const all = savedAll();
+                all[hub] = (all[hub] || []).filter((x) => norm(x) !== norm(v));
+                await api('lists', { method: 'PATCH', body: { lists: all } });
+              })
+            );
+        tbody.append(el('tr', {}, el('td', {}, input), el('td', { class: 'row-tail' }, del)));
+      }
+      const add = el('input', { class: 'cell', placeholder: t('Add an option…'), 'aria-label': t('Add an option…') });
+      const addIt = () => {
+        const v = add.value.trim();
+        if (!v || l.values.some((x) => norm(x) === norm(v))) return (add.value = '');
+        run(async () => {
+          const all = savedAll();
+          all[hub] = [...(all[hub] || []), v];
+          await api('lists', { method: 'PATCH', body: { lists: all } });
+          setTimeout(() => document.querySelector(`#list-${hub} tr.row-new .cell`)?.focus(), 50);
+        });
+      };
+      add.addEventListener('keydown', (e) => e.key === 'Enter' && addIt());
+      add.addEventListener('change', addIt);
+      tbody.append(el('tr', { class: 'row-new' }, el('td', {}, add), el('td', { class: 'row-tail' })));
+      grid.append(
+        el('div', { class: 'list-col', id: 'list-' + hub },
+          el('div', { class: 'sheet-wrap' }, el('table', { class: 'sheet' },
+            el('thead', {}, el('tr', {}, el('th', {}, l.label), el('th', { class: 'muted small', title: t('Rows using it') }, '#'))),
+            tbody)))
+      );
+    }
+    if (location.hash) requestAnimationFrame(() => document.getElementById('list-' + location.hash.slice(1))?.scrollIntoView({ block: 'start' }));
+  }
+
   // ---------- the full map page (/map) and the site search in the menu
   function renderMap(inner) {
     inner.append(
@@ -2133,6 +2277,10 @@
       ...(c.type === 'tags'
         ? [
             {
+              text: t('Edit the shared list of options…'),
+              run: () => navigate('/lists#' + slugText(c.label)),
+            },
+            {
               text: t('Name of its view in the full map…'),
               run: async () => {
                 const v = await dialog({ title: t('Name in the full map'), text: t('The full map can be shown one tag column at a time. This is the name of the button for this column.'), input: { value: c.map_label || t('By {name}', { name: c.label.toLowerCase() }) }, confirm: t('Save') });
@@ -2203,18 +2351,6 @@
       status.classList.toggle('err', !!err);
     };
 
-    // Suggestions for tag and link cells.
-    const lists = el('div', { hidden: true });
-    inner.append(lists);
-    for (const c of gridCols) {
-      if (c.type !== 'tags' && c.type !== 'link') continue;
-      const opts =
-        c.type === 'link'
-          ? (idx().bySec.get(c.link_to) || []).filter((x) => !x.pending).map((x) => x.title)
-          : [...new Set([...idx().tags.values()].filter((x) => x.hub === slugText(c.label)).map((x) => x.value))];
-      lists.append(el('datalist', { id: 'dl-' + sec.id + '-' + c.key }, opts.sort().map((o) => el('option', { value: o }))));
-    }
-
     const cellInput = (c, value, editable, placeholder) => {
       let input;
       if (c.type === 'long') {
@@ -2228,7 +2364,7 @@
         input.addEventListener('blur', () => (input.style.height = ''));
       } else {
         input = el('input', { class: 'cell', type: c.type === 'date' ? 'date' : 'text', inputmode: c.type === 'url' ? 'url' : c.type === 'email' ? 'email' : null });
-        if (c.type === 'tags' || c.type === 'link') input.setAttribute('list', 'dl-' + sec.id + '-' + c.key);
+        if ((c.type === 'tags' || c.type === 'link') && editable) attachPicker(input, c);
       }
       input.value = value || '';
       input.dataset.key = c.key;
@@ -2511,14 +2647,7 @@
         const type = c.type === 'email' ? 'email' : c.type === 'date' ? 'date' : 'text';
         input = el('input', { id, type, inputmode: c.type === 'url' ? 'url' : null });
         if (c.type === 'tags' || c.type === 'link') {
-          // Suggestions from values already used (tags) or names in the linked table.
-          const opts =
-            c.type === 'link'
-              ? (idx().bySec.get(c.link_to) || []).filter((x) => !x.pending).map((x) => x.title)
-              : [...new Set([...idx().tags.values()].filter((x) => x.hub === slugText(c.label)).map((x) => x.value))];
-          const listId = 'dl-' + c.key;
-          input.setAttribute('list', listId);
-          fields.push(el('datalist', { id: listId }, opts.sort().map((o) => el('option', { value: o }))));
+          attachPicker(input, c);
         }
       }
       input.value = value;
