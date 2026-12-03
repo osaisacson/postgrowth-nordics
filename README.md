@@ -4,7 +4,7 @@ A small website for a network or group, that admins edit in the browser and visi
 It runs on Cloudflare's **free plan** and costs nothing to host.
 
 - **Pages** that admins write in the browser, Obsidian-style: live preview, `[[links]]` between pages, a graph of how everything connects, images, and a full history of every page.
-- **Tables** (lists such as People, Library, Events) that visitors can add rows to through a simple form. Admins approve new rows, edit them, and can undo any change.
+- **Tables** (lists such as People, Library, Events) shown as a minimal spreadsheet. Everyone sees every row, and visitors type straight into the cells or into the empty row at the bottom, like a shared Google Sheet. Every change is logged, admins can get an email about each change, and any change can be undone.
 - **Admins** log in at `/admin` with email and password, and invite other admins by email.
 - **Protection** against floods of rows and against costs (see [Limits and costs](#limits-and-costs)).
 - English or Swedish menus (Settings → Language). Other languages can be added in `public/i18n.js`.
@@ -17,7 +17,7 @@ This is the site behind postgrowthnordics.org. Copy it for your own group.
 
 **No warranty.** This template is shared as-is, free, by volunteers. There is no support, no service level and no guarantee that it works for you, keeps working, or keeps your data safe. You run your copy yourself and are responsible for it.
 
-**You are responsible for what's published.** When visitors can add rows, people can post things that are wrong, rude, illegal or about other people. Keep "New rows need approval" on (it is on by default) unless you have a good reason, and check the site regularly.
+**You are responsible for what's published.** When visitors can add and edit rows, people can post things that are wrong, rude, illegal or about other people, or delete what others wrote. Changes show up at once (radical transparency). To keep an eye on it, turn on **My account → Email me about changes**, and undo anything bad from the table's change log. If you'd rather check new rows first, turn on "New rows need approval" in Table settings, and turn off "Visitors can edit rows" to stop visitors changing or deleting existing rows.
 
 **Personal data (GDPR).** If your tables hold names, emails or other details about people, you are the data controller for that data. In practice:
 - Only publish details people added themselves or agreed to. The add-form says this to visitors.
@@ -44,14 +44,14 @@ On top of that the site has its own limits, which admins can change in **Setting
 
 | Limit | Default | What it does |
 |---|---|---|
-| Changes per visitor per hour | 10 | One visitor can add or edit at most this many rows an hour |
-| Changes per visitor per day | 30 | ... and this many a day |
-| Changes by all visitors per day | 300 | All visitors together; stops a flood from many addresses |
+| Changes per visitor per hour | 60 | One visitor can add, edit or delete at most this many rows an hour (each saved row counts once) |
+| Changes per visitor per day | 200 | ... and this many a day |
+| Changes by all visitors per day | 1,000 | All visitors together; stops a flood from many addresses |
 | Rows per table | 3,000 | A table can't grow past this |
 | Characters per cell | 2,000 | Long texts are refused |
 | Uploaded files, MB in total | 2,000 | Images and files admins upload |
 
-Admins are never limited. Forms also have a hidden "honeypot" field that catches most spam bots.
+Admins are never limited. The sheet also has a hidden "honeypot" field that catches most spam bots. Change emails are bundled (changes within about 20 seconds come in one email) and capped at 40 a day.
 
 If something bad does get through: open the table's ⋯ menu → **Change log**. Every change is listed with who made it (an admin's email, or "Visitor" plus an anonymous code). **Undo** reverts one change; **Undo all from visitor** reverts everything that visitor did, in all tables.
 
@@ -131,9 +131,11 @@ Your site is now at `https://mygroup.pages.dev`. Go to `https://mygroup.pages.de
 
 Logged in as admin:
 - **Settings**: site name, language, tagline, footer (put a contact address here), visitor password, limits.
-- **Settings → Email**: an SMTP account (for example a Gmail app password) so you can invite other admins and reset passwords. Without it, invites give you a link to send yourself.
+- **Settings → Email**: an SMTP account (for example a Gmail app password) so you can invite other admins, reset passwords and get change emails. Without it, invites give you a link to send yourself.
+- **My account**: turn "Email me about changes" on or off for yourself, and change your password. Each admin decides for themselves; the first admin has it on.
+- **Admins**: invite other admins by email. Any admin can invite more.
 - **New section** in the menu: choose *Pages* for texts you write, or *Table* for a list visitors can add to.
-- A table's ⋯ menu → **Table settings**: columns and their types, which show in the list, which are required or private, the group buttons, whether visitors can add or edit, and whether new rows need approval.
+- A table's ⋯ menu → **Table settings**: columns and their types, which are required or private (private columns are only visible to admins), whether visitors can add or edit, and whether new rows need approval.
 - Already have a spreadsheet? Save it as CSV and use ⋯ → **Import CSV**. Columns are matched by name.
 
 ### 8. Your own domain (optional)

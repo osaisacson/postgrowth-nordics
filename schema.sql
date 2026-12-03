@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS admins (
   email TEXT PRIMARY KEY,           -- lowercase
   password_hash TEXT,               -- NULL until the invite is accepted
   invited_by TEXT,
+  notify INTEGER NOT NULL DEFAULT 0, -- 1 = email this admin when a table changes (My account)
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS auth_tokens (

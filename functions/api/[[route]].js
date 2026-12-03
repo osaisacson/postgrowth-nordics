@@ -35,7 +35,7 @@ export async function onRequest(context) {
   const t = makeT(settings.language || 'en');
   const me = await currentAdmin(request, env);
   const admin = !!me;
-  const ctx = { request, env, url, parts, method, me, db, settings, t };
+  const ctx = { request, env, url, parts, method, me, db, settings, t, waitUntil: (p) => context.waitUntil(p) };
 
   try {
     // Simple CSRF guard: browsers can't add custom headers cross-site without a CORS preflight we never allow.
@@ -55,13 +55,16 @@ export async function onRequest(context) {
     // Everything else is behind the optional visitor password (admins are always let through).
     if (!admin && settings.visitor_password && !(await passedGate(request, env, settings))) return json({ error: 'Password required', gate: true }, 401);
     if (parts[0] === 'site' && method === 'GET') return json(await getSite(env, me));
-    if (parts[0] === 'rows' && (method === 'POST' || method === 'PATCH') && !admin) return publicRowWrite(ctx);
+    if (parts[0] === 'rows' && ['POST', 'PATCH', 'DELETE'].includes(method) && !admin) return publicRowWrite(ctx);
 
     // ---- everything below needs admin ----
     if (!admin) return json({ error: t('Not logged in') }, 401);
     const body = method === 'POST' || method === 'PATCH' ? await readBody(request) : {};
     ctx.body = body;
     const handled = (await adminRoutes(ctx)) || (await contentRoutes(ctx)) || (await tableRoutes(ctx));
+    // Admins' own row changes notify the other admins who asked for it.
+    if (handled && handled.ok && method !== 'GET' && (parts[0] === 'rows' || parts[0] === 'changes' || parts[0] === 'tables'))
+      ctx.waitUntil(notifyChanges(env, db, settings, t, url.origin));
     if (handled) return handled;
     return json({ error: 'Not found' }, 404);
   } catch (err) {
@@ -139,7 +142,7 @@ const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 async function bootstrapOwner(env) {
   const any = await env.DB.prepare('SELECT 1 FROM admins LIMIT 1').first();
   if (!any && env.ADMIN_EMAIL && env.ADMIN_PASSWORD_HASH) {
-    await env.DB.prepare('INSERT OR IGNORE INTO admins (email, password_hash) VALUES (?, ?)').bind(normEmail(env.ADMIN_EMAIL), env.ADMIN_PASSWORD_HASH).run();
+    await env.DB.prepare('INSERT OR IGNORE INTO admins (email, password_hash, notify) VALUES (?, ?, 1)').bind(normEmail(env.ADMIN_EMAIL), env.ADMIN_PASSWORD_HASH).run();
   }
 }
 
@@ -258,6 +261,16 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
     if (String(body.password || '').length < 8) return json({ error: t('The password must be at least 8 characters.') }, 400);
     await db.prepare('UPDATE admins SET password_hash = ? WHERE email = ?').bind(await hashPassword(String(body.password)), me).run();
     return json({ ok: true });
+  }
+
+  // My account: the change-notification switch for the admin who is logged in.
+  if (parts[0] === 'account') {
+    if (method === 'PATCH') {
+      await db.prepare('UPDATE admins SET notify = ? WHERE email = ?').bind(body.notify ? 1 : 0, me).run();
+      return json({ ok: true });
+    }
+    const row = await db.prepare('SELECT notify FROM admins WHERE email = ?').bind(me).first();
+    return json({ email: me, notify: !!(row && row.notify), email_configured: emailConfigured(mailEnvFrom(env, settings)) });
   }
 
   if (parts[0] === 'settings') {
@@ -396,8 +409,8 @@ const DEFAULT_TABLE = (t) => ({
   ],
   title: 'name',
   public_add: true,
-  public_edit: false,
-  approval: true,
+  public_edit: true,
+  approval: false,
   groups: [],
 });
 
@@ -659,14 +672,83 @@ async function logChange(db, { section_id, row_id, action, before, after, admin,
     .bind(section_id, row_id, action, before ?? null, after ?? null, admin || null, visitor || null);
 }
 
+// ---------------------------------------------------------------- change notifications
+// When someone adds, edits or deletes a table row, every admin who turned on "Email me about changes"
+// (My account) gets an email, leaving out their own changes. Changes made within a few seconds of each other are bundled into one email, and at most
+// NOTIFY_PER_DAY emails are sent a day, so a flood of changes can't flood an inbox (or use up the
+// email provider's quota). The change log on the site always has the full list.
+const NOTIFY_WAIT = 20000; // ms to wait for more changes before sending (Cloudflare allows ~30 s)
+const NOTIFY_PER_DAY = 40;
+
+async function notifyChanges(env, db, settings, t, origin) {
+  const mail = mailEnvFrom(env, settings);
+  if (!emailConfigured(mail)) return;
+  const to = ((await db.prepare('SELECT email FROM admins WHERE notify = 1 AND password_hash IS NOT NULL').all()).results || []).map((r) => r.email);
+  if (!to.length) return;
+  try {
+    await new Promise((r) => setTimeout(r, NOTIFY_WAIT));
+    await db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('notify_last_id', '0')").run();
+    const last = (await db.prepare("SELECT value FROM settings WHERE key = 'notify_last_id'").first())?.value || '0';
+    const max = (await db.prepare('SELECT MAX(id) AS m FROM row_changes').first())?.m || 0;
+    if (max <= parseInt(last, 10)) return;
+    // Claim the changes; if another request got there first, it sends them.
+    const claim = await db.prepare("UPDATE settings SET value = ? WHERE key = 'notify_last_id' AND value = ?").bind(String(max), last).run();
+    if (!claim.meta.changes) return;
+    const day = Math.floor(Date.now() / 864e5);
+    const key = 'notify:d:' + day;
+    const sent = (await db.prepare('SELECT count FROM rate_counters WHERE key = ?').bind(key).first())?.count || 0;
+    if (sent > NOTIFY_PER_DAY) return;
+    await db
+      .prepare('INSERT INTO rate_counters (key, count, expires_at) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET count = count + 1')
+      .bind(key, (day + 2) * 864e5)
+      .run();
+    const r = await db
+      .prepare('SELECT c.*, s.name AS table_name, s.config FROM row_changes c LEFT JOIN sections s ON s.id = c.section_id WHERE c.id > ? AND c.id <= ? ORDER BY c.id')
+      .bind(parseInt(last, 10), max)
+      .all();
+    const list = r.results || [];
+    if (!list.length) return;
+    const site = siteTitle(settings);
+    const verb = { add: t('added'), edit: t('edited'), delete: t('deleted'), approve: t('approved'), undo: t('undid a change to') };
+    const lines = list.map((c) => {
+      const cfg = safeJson(c.config);
+      const before = safeJson(c.before).data || {};
+      const after = safeJson(c.after).data || {};
+      const name = after[cfg.title] || before[cfg.title] || '?';
+      const diff = [];
+      for (const col of cfg.columns || []) {
+        const a = before[col.key] || '', b = after[col.key] || '';
+        if (c.action === 'edit' && a !== b) diff.push(`${col.label}: "${a.slice(0, 80)}" → "${b.slice(0, 80)}"`);
+      }
+      const who = c.by_admin || t('Visitor {id}', { id: String(c.visitor || '?').slice(0, 6) });
+      return { by: c.by_admin, text: `${who} ${verb[c.action] || c.action} "${name}" (${c.table_name || '?'})`, diff };
+    });
+    const lastOne = sent === NOTIFY_PER_DAY ? `<p><b>${escHtml(t('This is the last notification today. See the change log on the site for further changes.'))}</b></p>` : '';
+    for (const addr of to) {
+      const mine = lines.filter((l) => l.by !== addr);
+      if (!mine.length) continue;
+      const subject = t('{n} changes on {site}', { n: mine.length, site });
+      const html = emailLayout(
+        escHtml(subject),
+        `<ul style="padding-left:20px">${mine.slice(0, 50).map((l) => `<li style="margin:6px 0">${escHtml(l.text)}${l.diff.length ? `<br><span style="font-size:13px;color:#5c625f">${l.diff.map(escHtml).join('<br>')}</span>` : ''}</li>`).join('')}</ul>${mine.length > 50 ? `<p>${escHtml(t('…and {n} more.', { n: mine.length - 50 }))}</p>` : ''}
+${lastOne ? `<p><b>${escHtml(t('This is the last notification today. See the change log on the site for further changes.'))}</b></p>` : ''}<p style="font-size:13px;color:#5c625f">${escHtml(t('Any change can be undone from the table’s change log (⋯ → Change log) when you are logged in.'))} ${escHtml(t('To stop these emails, untick "Email me about changes" under My account.'))}</p>${btn(origin + '/admin', escHtml(t('Open the site')))}`
+      );
+      const text = mine.map((l) => [l.text, ...l.diff.map((d) => '  ' + d)].join('\n')).join('\n') + '\n\n' + origin + '/admin';
+      await sendEmail(mail, { to: addr, subject, html, text });
+    }
+  } catch (err) {
+    console.error('notify failed', err);
+  }
+}
+
 async function loadTable(db, id) {
   const sec = await db.prepare("SELECT * FROM sections WHERE id = ? AND kind = 'table'").bind(id).first();
   return sec ? { ...sec, config: safeJson(sec.config) } : null;
 }
 
 // Visitors adding or editing rows. Every write is checked against the limits and logged.
-async function publicRowWrite({ request, env, parts, method, db, settings, t }) {
-  const body = await request.json().catch(() => ({}));
+async function publicRowWrite({ request, env, url, parts, method, db, settings, t, waitUntil }) {
+  const body = method === 'DELETE' ? {} : await request.json().catch(() => ({}));
   // Honeypot: a hidden field real people never fill in. Pretend it worked.
   if (body.website) return json({ ok: true, pending: true });
   const limits = readLimits(settings);
@@ -678,6 +760,20 @@ async function publicRowWrite({ request, env, parts, method, db, settings, t }) 
     sec = await loadTable(db, parseInt(body.section_id, 10));
     if (!sec) return json({ error: t('The table does not exist.') }, 404);
     if (!sec.config.public_add) return json({ error: t('Adding rows is turned off for this table.') }, 403);
+  } else if (method === 'DELETE' && parts[1]) {
+    row = await db.prepare("SELECT * FROM table_rows WHERE id = ? AND status = 'live'").bind(parseInt(parts[1], 10)).first();
+    if (!row) return json({ error: t('The row does not exist.') }, 404);
+    sec = await loadTable(db, row.section_id);
+    if (!sec || !sec.config.public_edit) return json({ error: t('Editing rows is turned off for this table.') }, 403);
+    const blockedDel = await checkPublicWrite(db, visitor, limits, t);
+    if (blockedDel) return json({ error: blockedDel }, 429);
+    await countPublicWrite(db, visitor);
+    await db.batch([
+      db.prepare('DELETE FROM table_rows WHERE id = ?').bind(row.id),
+      await logChange(db, { section_id: sec.id, row_id: row.id, action: 'delete', before: rowSnapshot(row), after: null, visitor }),
+    ]);
+    waitUntil(notifyChanges(env, db, settings, t, url.origin));
+    return json({ ok: true });
   } else if (method === 'PATCH' && parts[1]) {
     row = await db.prepare("SELECT * FROM table_rows WHERE id = ? AND status = 'live'").bind(parseInt(parts[1], 10)).first();
     if (!row) return json({ error: t('The row does not exist.') }, 404);
@@ -702,12 +798,14 @@ async function publicRowWrite({ request, env, parts, method, db, settings, t }) 
     const r = await db.prepare('INSERT INTO table_rows (section_id, data, status) VALUES (?, ?, ?)').bind(sec.id, JSON.stringify(clean.data), status).run();
     const id = r.meta.last_row_id;
     await (await logChange(db, { section_id: sec.id, row_id: id, action: 'add', before: null, after: JSON.stringify({ data: clean.data, status }), visitor })).run();
+    waitUntil(notifyChanges(env, db, settings, t, url.origin));
     return json({ ok: true, id, pending: status === 'pending' });
   }
   await db.batch([
     db.prepare("UPDATE table_rows SET data = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(clean.data), row.id),
     await logChange(db, { section_id: sec.id, row_id: row.id, action: 'edit', before: rowSnapshot(row), after: JSON.stringify({ data: clean.data, status: row.status }), visitor }),
   ]);
+  waitUntil(notifyChanges(env, db, settings, t, url.origin));
   return json({ ok: true, id: row.id });
 }
 

@@ -540,7 +540,7 @@
           el('span', { class: 'badge' }, t('Admin')),
           el('button', { type: 'button', onclick: manageAdmins }, t('Admins')),
           el('button', { type: 'button', onclick: showTrash }, t('Recently deleted')),
-          el('button', { type: 'button', onclick: changePassword }, t('Change password')),
+          el('button', { type: 'button', onclick: myAccount }, t('My account')),
           el('button', { type: 'button', onclick: siteSettings }, t('Settings')),
           el('button', { type: 'button', onclick: logout }, t('Log out'))
         )
@@ -1358,6 +1358,55 @@
     input.focus();
   }
 
+  // My account: personal settings for the admin who is logged in.
+  async function myAccount() {
+    let a;
+    try {
+      a = await api('account');
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
+    const dlg = el('dialog', { class: 'dlg dlg-wide' });
+    const box = el('input', { type: 'checkbox' });
+    box.checked = a.notify;
+    const note = el('small', {});
+    const setNote = () =>
+      note.replaceChildren(
+        a.email_configured
+          ? t('You get an email when someone adds, edits or deletes a row in any table (not for your own changes). Changes close together come in one email, at most 40 a day.')
+          : t('Email is not set up for this site yet, so nothing can be sent. Fill in Settings → Email first.')
+      );
+    setNote();
+    box.addEventListener('change', async () => {
+      try {
+        await api('account', { method: 'PATCH', body: { notify: box.checked } });
+        toast(box.checked ? t('You will get an email about changes') : t('Change emails turned off'));
+      } catch (ex) {
+        box.checked = !box.checked;
+        toast(ex.message, true);
+      }
+    });
+    dlg.append(
+      el(
+        'div',
+        { class: 'dlg-body' },
+        el('h3', {}, t('My account')),
+        el('p', { class: 'settings-intro' }, a.email),
+        el('label', { class: 'check-row' }, box, el('span', {}, t('Email me about changes'), note)),
+        el(
+          'div',
+          { class: 'actions' },
+          el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); changePassword(); } }, t('Change password')),
+          el('span', { style: { flex: 1 } }),
+          el('button', { class: 'btn primary', type: 'button', onclick: () => dlg.close() }, t('Close'))
+        )
+      )
+    );
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
   async function changePassword() {
     const dlg = el('dialog', { class: 'dlg' });
     const cur = el('input', { type: 'password', autocomplete: 'current-password', placeholder: t('Current password'), required: true });
@@ -1663,121 +1712,227 @@
       .map(([k, es]) => [k, es.sort(byTitle)]);
   }
 
+  // A table is shown as a small spreadsheet: everyone sees every row, and (where the admins allow it)
+  // anyone can type straight into the cells or into the empty row at the bottom. A row is saved when
+  // the cursor leaves it. Every save is logged and can be undone from the change log.
   function renderTable(inner, sec) {
     const cfg = sec.config;
     const admin = S.site.admin;
-    const st = (tableState[sec.id] ||= { query: '', group: 0 });
+    const st = (tableState[sec.id] ||= { query: '', sort: null, desc: false });
     const all = idx().bySec.get(sec.id) || [];
-    const listCols = visibleCols(sec).filter((c) => c.list);
-    if (!listCols.length && cols(sec).length) listCols.push(colOf(sec, cfg.title) || cols(sec)[0]);
-    const groups = [...(cfg.groups || [])];
-    if (!groups.length) groups.push('');
+    const canEdit = admin || !!cfg.public_edit;
+    const canAdd = admin || !!cfg.public_add;
+    const gridCols = cols(sec).filter((c) => !c.hidden || admin || canAdd);
 
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
     const tools = el('div', { class: 'page-tools' });
-    if (cfg.public_add || admin)
-      tools.append(el('button', { class: 'btn primary', type: 'button', onclick: () => rowForm(sec) }, svg(ICON.plus, 'width="15" height="15"'), cfg.add_label || t('Add')));
     if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Table settings'), 'aria-label': t('Table settings'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
     head.append(tools);
     inner.append(head);
     if (cfg.intro) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
-
-    const pending = all.filter((e) => e.pending);
-    if (admin && pending.length) {
-      const box = el('div', { class: 'pending-box' }, el('h3', {}, t('Waiting for approval ({n})', { n: pending.length })));
-      for (const e of pending)
-        box.append(
-          el(
-            'div',
-            { class: 'pending-row' },
-            el('a', { href: e.url }, e.title),
-            el('span', { class: 'muted' }, listCols.filter((c) => c.key !== cfg.title).map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
-            el('span', { style: { flex: 1 } }),
-            el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')),
-            el('button', { class: 'btn danger', type: 'button', onclick: () => deleteRow(e) }, t('Delete'))
-          )
-        );
-      inner.append(box);
-    }
-
-    const live = all.filter((e) => !e.pending);
-    const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
-    inner.append(search);
-    if (groups.length > 1)
+    if (!admin && (canAdd || canEdit))
       inner.append(
         el(
-          'div',
-          { class: 'group-bar' },
-          el('span', { class: 'group-label' }, t('Group')),
-          el(
-            'div',
-            { class: 'segmented', role: 'group' },
-            groups.map((g, i) =>
-              el('button', { type: 'button', 'aria-pressed': String(i === st.group), onclick: () => { st.group = i; render(); } }, g ? colOf(sec, g)?.label || g : t('Alphabetically'))
-            )
-          )
+          'p',
+          { class: 'sheet-note' },
+          canEdit ? t('Anyone can add and edit rows here: click a cell and type. A row is saved when you leave it.') : t('Anyone can add a row here: type in the empty row at the bottom. It is saved when you leave the row.'),
+          ' ',
+          cfg.approval ? t('New rows are checked by an admin before they show on the site.') + ' ' : '',
+          t('What you write is public. Only add details about other people with their consent.')
         )
       );
-    const box = el('div', { class: 'groups' });
-    inner.append(box);
 
-    const draw = () => {
-      const q = norm(st.query);
-      const shown = live.filter((e) => !q || q.split(' ').every((w) => norm(visibleCols(sec).map((c) => e.row.data[c.key] || '').join(' ')).includes(w)));
-      box.replaceChildren();
-      if (!shown.length) return box.append(el('p', { class: 'muted' }, live.length ? t('Nothing matches that search.') : t('Nothing here yet.')));
-      const groupKey = groups[st.group] || '';
-      for (const [name, es] of groupEntries(sec, shown, groupKey)) {
-        if (name) box.append(el('h2', { class: 'group-title' }, name));
-        box.append(
-          el(
-            'div',
-            { class: 'table-wrap' },
-            el(
-              'table',
-              { class: 'data' },
-              el('thead', {}, el('tr', {}, listCols.map((c) => el('th', { scope: 'col' }, c.label)))),
-              el(
-                'tbody',
-                {},
-                es.map((e) =>
-                  el(
-                    'tr',
-                    { 'data-href': e.url },
-                    listCols.map((c) =>
-                      el('td', {}, c.key === cfg.title ? el('a', { class: 'row-link', href: e.url }, e.title) : valueNode(e, c, { pills: c.type === 'tags' || c.type === 'link' }))
-                    )
-                  )
-                )
-              )
-            )
-          )
-        );
-        // Phones: compact cards instead of the table.
-        const meta = listCols.filter((c) => c.key !== cfg.title && c.key !== groupKey && c.type !== 'tags' && c.type !== 'long');
-        const chip = listCols.find((c) => c.type === 'tags');
-        box.append(
-          el(
-            'ul',
-            { class: 'cards' },
-            es.map((e) =>
-              el(
-                'li',
-                { class: 'card', 'data-href': e.url },
-                el('a', { class: 'card-title', href: e.url }, e.title),
-                el('span', { class: 'card-meta' }, meta.map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
-                chip ? valueNode(e, chip, { pills: true, max: 3 }) : null
-              )
-            )
-          )
-        );
+    const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
+    const status = el('span', { class: 'sheet-status', 'aria-live': 'polite' });
+    inner.append(el('div', { class: 'sheet-bar' }, search, status));
+    const wrap = el('div', { class: 'sheet-wrap' });
+    inner.append(wrap);
+    // Honeypot for the whole sheet: hidden from people, often filled in by bots.
+    const trap = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off', class: 'hp', 'aria-hidden': 'true' });
+    inner.append(trap);
+
+    const say = (msg, err) => {
+      status.textContent = msg;
+      status.classList.toggle('err', !!err);
+    };
+
+    // Suggestions for tag and link cells.
+    const lists = el('div', { hidden: true });
+    inner.append(lists);
+    for (const c of gridCols) {
+      if (c.type !== 'tags' && c.type !== 'link') continue;
+      const opts =
+        c.type === 'link'
+          ? (idx().bySec.get(c.link_to) || []).filter((x) => !x.pending).map((x) => x.title)
+          : [...new Set([...idx().tags.values()].filter((x) => x.hub === slugText(c.label)).map((x) => x.value))];
+      lists.append(el('datalist', { id: 'dl-' + sec.id + '-' + c.key }, opts.sort().map((o) => el('option', { value: o }))));
+    }
+
+    const cellInput = (c, value, editable, placeholder) => {
+      let input;
+      if (c.type === 'long') {
+        input = el('textarea', { rows: 1, class: 'cell', spellcheck: 'true' });
+        const grow = () => {
+          input.style.height = 'auto';
+          input.style.height = Math.min(input.scrollHeight, 240) + 'px';
+        };
+        input.addEventListener('focus', grow);
+        input.addEventListener('input', grow);
+        input.addEventListener('blur', () => (input.style.height = ''));
+      } else {
+        input = el('input', { class: 'cell', type: c.type === 'date' ? 'date' : 'text', inputmode: c.type === 'url' ? 'url' : c.type === 'email' ? 'email' : null });
+        if (c.type === 'tags' || c.type === 'link') input.setAttribute('list', 'dl-' + sec.id + '-' + c.key);
       }
+      input.value = value || '';
+      input.dataset.key = c.key;
+      input.setAttribute('aria-label', c.label);
+      if (placeholder) input.placeholder = placeholder;
+      if (!editable) input.readOnly = true;
+      return input;
+    };
+
+    // Save one row when the cursor leaves it.
+    const watchRow = (tr, entry) => {
+      const inputs = () => [...tr.querySelectorAll('.cell')];
+      const snapshot = () => JSON.stringify(inputs().map((i) => i.value));
+      let saved = snapshot();
+      let busy = false;
+      tr.addEventListener('focusout', async (ev) => {
+        if (ev.relatedTarget && tr.contains(ev.relatedTarget)) return;
+        if (busy || snapshot() === saved) return;
+        const data = {};
+        for (const i of inputs()) if (!i.readOnly) data[i.dataset.key] = i.value;
+        if (!entry && !Object.values(data).some((v) => v.trim())) return;
+        busy = true;
+        tr.classList.remove('row-error');
+        tr.classList.add('row-saving');
+        say(t('Saving…'));
+        try {
+          const r = entry
+            ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value } })
+            : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value } });
+          saved = snapshot();
+          tr.classList.remove('row-saving');
+          if (r.pending) {
+            // The new row is not public yet: keep it on screen, marked, until the page is reloaded.
+            tr.classList.add('row-pending');
+            for (const i of inputs()) i.readOnly = true;
+            tr.querySelector('.rownum').textContent = '…';
+            tr.querySelector('.rownum').title = t('Waiting for approval');
+            say(t('Thank you! An admin will look at it soon.'));
+            const fresh = newRow();
+            tr.after(fresh);
+            return;
+          }
+          say(entry ? t('Saved') : t('Added'));
+          const focused = document.activeElement;
+          const at = focused && focused.closest && focused.closest('.sheet-wrap') ? [focused.closest('tr')?.dataset.row, focused.dataset.key] : null;
+          await reload();
+          drawGrid();
+          // Put the cursor back where it was after the redraw.
+          if (at) {
+            const target = wrap.querySelector(`tr[data-row="${at[0] || 'new'}"] .cell[data-key="${at[1]}"]`) || (!entry && at[0] === 'new' ? wrap.querySelector(`tr[data-row="new"] .cell[data-key="${at[1]}"]`) : null);
+            target?.focus();
+          }
+        } catch (ex) {
+          tr.classList.remove('row-saving');
+          tr.classList.add('row-error');
+          say(ex.message, true);
+        } finally {
+          busy = false;
+        }
+      });
+    };
+
+    const rowTail = (e) => {
+      const td = el('td', { class: 'row-tail' });
+      if (admin && e.pending) td.append(el('button', { class: 'btn primary tiny', type: 'button', onclick: () => approveRow(e) }, t('Approve')));
+      if (canEdit) td.append(iconBtn('close', t('Delete the row'), () => deleteRow(e)));
+      return td;
+    };
+
+    const newRow = () => {
+      const tr = el('tr', { class: 'row-new', 'data-row': 'new' });
+      tr.append(el('td', { class: 'rownum' }, svg(ICON.plus, 'width="12" height="12"')));
+      gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', true, i === 0 ? cfg.add_label || t('Add a row…') : ''))));
+      if (canEdit) tr.append(el('td', { class: 'row-tail' }));
+      watchRow(tr, null);
+      return tr;
+    };
+
+    // Keyboard: Enter moves down a row, like a spreadsheet (Shift+Enter in long text adds a line).
+    wrap.addEventListener('keydown', (ev) => {
+      const cell = ev.target.closest && ev.target.closest('.cell');
+      if (!cell || ev.key !== 'Enter' || (cell.tagName === 'TEXTAREA' && ev.shiftKey)) return;
+      ev.preventDefault();
+      const tr = cell.closest('tr');
+      let next = ev.altKey ? tr.previousElementSibling : tr.nextElementSibling;
+      const target = next && next.querySelector(`.cell[data-key="${cell.dataset.key}"]`);
+      if (target) target.focus();
+      else cell.blur();
+    });
+
+    const sortVal = (e, key) => (key ? e.row.data[key] || '' : e.row.id);
+    const drawGrid = () => {
+      const list = (idx().bySec.get(sec.id) || []).filter((e) => !e.pending || admin);
+      const q = norm(st.query);
+      let shown = list.filter((e) => !q || q.split(' ').every((w) => norm(gridCols.map((c) => e.row.data[c.key] || '').join(' ')).includes(w)));
+      if (st.sort) {
+        shown = shown.slice().sort((a, b) => {
+          const x = sortVal(a, st.sort), y = sortVal(b, st.sort);
+          const r = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), S.site.lang, { sensitivity: 'base' });
+          return st.desc ? -r : r;
+        });
+      }
+      const th = (c) =>
+        el(
+          'th',
+          { scope: 'col', class: 'col-' + c.type + (st.sort === c.key ? ' sorted' : '') },
+          el(
+            'button',
+            {
+              type: 'button',
+              title: t('Sort'),
+              onclick: () => {
+                if (st.sort !== c.key) (st.sort = c.key), (st.desc = false);
+                else if (!st.desc) st.desc = true;
+                else st.sort = null;
+                drawGrid();
+              },
+            },
+            c.label,
+            c.hidden ? el('span', { class: 'muted' }, ' (' + t('private') + ')') : null,
+            st.sort === c.key ? (st.desc ? ' ↓' : ' ↑') : null
+          )
+        );
+      const body = el('tbody');
+      shown.forEach((e, n) => {
+        const tr = el('tr', { 'data-row': e.row.id, class: e.pending ? 'row-pending' : '' });
+        tr.append(el('td', { class: 'rownum' }, el('a', { href: e.url, title: t('Open "{name}"', { name: e.title }) }, String(n + 1))));
+        for (const c of gridCols) {
+          const privateCell = c.hidden && !admin;
+          tr.append(el('td', {}, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending, privateCell ? t('private') : '')));
+        }
+        if (canEdit) tr.append(rowTail(e));
+        if (canEdit && !e.pending) watchRow(tr, e);
+        body.append(tr);
+      });
+      if (canAdd && !q) body.append(newRow());
+      wrap.replaceChildren(
+        el(
+          'table',
+          { class: 'sheet' },
+          el('thead', {}, el('tr', {}, el('th', { class: 'rownum' }), gridCols.map(th), canEdit ? el('th', { class: 'row-tail' }) : null)),
+          body
+        )
+      );
+      if (!shown.length && q) wrap.append(el('p', { class: 'muted' }, t('Nothing matches that search.')));
     };
     search.addEventListener('input', () => {
       st.query = search.value;
-      draw();
+      drawGrid();
     });
-    draw();
+    drawGrid();
   }
   // A whole table row or card opens the entry (its name is the real link for keyboards and screen readers).
   document.addEventListener('click', (e) => {
@@ -1961,9 +2116,13 @@
     }
   }
   async function deleteRow(e) {
-    const ok = await confirmDlg(t('Delete "{name}"?', { name: e.title }), t('The row is removed. You can undo this in the change log.'), t('Delete'), true);
+    const ok = await confirmDlg(t('Delete "{name}"?', { name: e.title }), S.site.admin ? t('The row is removed. You can undo this in the change log.') : t('The row is removed for everyone. Admins can bring it back if it was a mistake.'), t('Delete'), true);
     if (!ok) return;
-    await api('rows/' + e.row.id, { method: 'DELETE' });
+    try {
+      await api('rows/' + e.row.id, { method: 'DELETE' });
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
     await reload();
     if (currentRoute().entry || currentRoute().missing) navigate(secUrl(e.sec), { replace: true });
     else render();
@@ -2057,7 +2216,7 @@
     const others = tables().filter((x) => x.id !== sec.id || true);
     const drawCols = () => {
       colBox.replaceChildren(
-        el('div', { class: 'col-row col-head' }, el('span', {}, t('Column')), el('span', {}, t('Type')), el('span', { title: t('Show in the list') }, t('List')), el('span', { title: t('Must be filled in') }, t('Required')), el('span', { title: t('Only admins can see it') }, t('Private')), el('span'))
+        el('div', { class: 'col-row col-head' }, el('span', {}, t('Column')), el('span', {}, t('Type')), el('span', { title: t('Must be filled in') }, t('Required')), el('span', { title: t('Only admins can see it') }, t('Private')), el('span'))
       );
       cfg.columns.forEach((c, i) => {
         const label = el('input', { value: c.label, 'aria-label': t('Column name'), oninput: (e) => (c.label = e.target.value) });
@@ -2072,7 +2231,6 @@
           { class: 'col-row' },
           label,
           type,
-          tick('list'),
           tick('required'),
           tick('hidden'),
           el(
@@ -2158,7 +2316,6 @@
       el('p', { class: 'settings-intro' }, t('Renaming a column keeps its data. Removing a column hides its data; add it back with the same name to see it again.')),
       colBox,
       field(t('Name column'), titleSel, t('Names each row: its page title, and what [[links]] match.')),
-      el('div', { class: 'field' }, el('label', {}, t('Group buttons')), groupBox, el('small', {}, t('The ways visitors can group the list. The first one ticked is the default.'))),
       el('h4', { class: 'settings-sub' }, t('Visitors')),
       pubAddRow,
       approvalRow,

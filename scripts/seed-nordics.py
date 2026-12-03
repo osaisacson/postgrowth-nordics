@@ -20,7 +20,7 @@ def md(h):
 intro = md(re.search(r'intro: `(.*?)`', legacy, re.S).group(1))
 contribute = """### Contribute
 
-The [[People]], [[Library]] and [[Nodes]] lists are maintained by the community. Use the **Add** button on each list to suggest something new. Suggestions are checked by the coordination group before they show on the site, and we may edit or remove content in line with the mission statement and code of conduct. To have something changed or removed, contact postgrowth.nordics@gmail.com."""
+The [[People]], [[Library]] and [[Nodes]] lists are maintained by the community. Anyone can add or edit rows, just like in a shared spreadsheet: click a cell and type, or use the empty row at the bottom. We work on a principle of radical transparency, so changes show up straight away. The coordination group is notified of every change, and may edit or remove content in line with the mission statement and code of conduct. To have something changed or removed, contact postgrowth.nordics@gmail.com."""
 home = intro + '\n\n' + contribute
 
 def col(key, label, type='text', **kw):
@@ -36,7 +36,7 @@ tables = [
       col('topics', 'Topics', 'tags', list=True),
       col('connections', 'Network members', 'link', link_to=3, hint='Names from People, separated with commas.'),
       col('comments', 'Comments', 'long'),
-    ], 'title': 'reference', 'groups': ['', 'topics'], 'add_label': 'Suggest additional materials',
+    ], 'title': 'reference', 'groups': ['', 'topics'], 'add_label': 'Add a reading…',
   }, 'Library', ['Reference', 'Title', 'Citation', 'Url', 'Topics', 'Connections to PGN (eg member authors)', 'Comments']),
   (2, 'Nodes', {
     'columns': [
@@ -44,7 +44,7 @@ tables = [
       col('country', 'Country', 'tags', list=True),
       col('url', 'Website', 'url'),
       col('description', 'Description', 'long'),
-    ], 'title': 'name', 'groups': ['country', ''], 'add_label': 'Suggest additional nodes',
+    ], 'title': 'name', 'groups': ['country', ''], 'add_label': 'Add a node…',
   }, 'Nodes', ['Name', 'Country', 'Url', 'Description']),
   (3, 'People', {
     'columns': [
@@ -55,14 +55,14 @@ tables = [
       col('email', 'Email', 'email', list=True),
       col('links', 'Links', 'url'),
       col('description', 'Description', 'long'),
-    ], 'title': 'name', 'groups': ['country', 'affiliations', 'topics', ''], 'add_label': 'Want to be on this list? Add yourself',
+    ], 'title': 'name', 'groups': ['country', 'affiliations', 'topics', ''], 'add_label': 'Add yourself…',
   }, 'People', ['Name', 'Country', 'Affiliations', 'Topics', 'Email', 'Links', 'Description']),
 ]
 
 q = lambda s: "'" + str(s).replace("'", "''") + "'"
 out = ["DELETE FROM row_changes; DELETE FROM table_rows; DELETE FROM sections; DELETE FROM pages;"]
 for sid, name, cfg, tab, src in tables:
-    cfg.update({'public_add': True, 'public_edit': False, 'approval': True})
+    cfg.update({'public_add': True, 'public_edit': True, 'approval': False})
     out.append(f"INSERT INTO sections (id, name, sort, kind, slug, config) VALUES ({sid}, {q(name)}, {sid}, 'table', {q(name)}, {q(json.dumps(cfg, ensure_ascii=False))});")
     rows = sheet[tab]; header = [h.strip() for h in rows[1]]
     for r in rows[2:]:
@@ -75,6 +75,6 @@ for sid, name, cfg, tab, src in tables:
         out.append(f"INSERT INTO table_rows (section_id, data, status) VALUES ({sid}, {q(json.dumps(data, ensure_ascii=False))}, 'live');")
 out.append(f"INSERT INTO pages (section_id, title, slug, content, is_home) VALUES (NULL, 'About', 'About', {q(home)}, 1);")
 for k, v in {'site_title': 'Post-growth Nordics', 'tagline': 'The Nordic Network for Postgrowth Research', 'language': 'en',
-             'footer': 'Contact: postgrowth.nordics@gmail.com'}.items():
+             'footer': 'Contact: postgrowth.nordics@gmail.com', 'notify_to': 'asaisacson@gmail.com'}.items():
     out.append(f"INSERT INTO settings (key, value) VALUES ({q(k)}, {q(v)}) ON CONFLICT(key) DO UPDATE SET value = excluded.value;")
 print('\n'.join(out))
