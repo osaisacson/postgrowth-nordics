@@ -38,6 +38,7 @@
         });
       });
       const byId = new Map(this.nodes.map((n) => [n.id, n]));
+      this.byId = byId;
       this.links = links.map((l) => ({ source: byId.get(l.source), target: byId.get(l.target) })).filter((l) => l.source && l.target);
       // Steps from the centre (breadth-first), for the radial layout.
       this.depth = new Map();
@@ -152,7 +153,7 @@
           const ox = (lw(p) + lw(q)) / 2 - Math.abs(dx);
           const oy = 30 - Math.abs(dy);
           if (ox <= 0 || oy <= 0) continue;
-          const push = 0.25 * Math.max(a, 0.2);
+          const push = 0.35 * Math.max(a, 0.25);
           if (oy < ox) {
             const m = (dy >= 0 ? 1 : -1) * oy * push;
             p.vy -= m; q.vy += m;
@@ -167,7 +168,10 @@
         const p = l.source, q = l.target;
         const dx = q.x - p.x, dy = q.y - p.y;
         const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        const f = ((d - (this.radial ? 110 : 95)) / d) * (this.radial ? 0.03 : 0.06) * a;
+        // In radial mode, links between rings (parent and child) pull hardest; links within a ring are loose.
+        let w = 1;
+        if (this.radial && this.depth.has(p.id) && this.depth.has(q.id)) w = Math.abs(this.depth.get(p.id) - this.depth.get(q.id)) === 1 ? 1 : 0.2;
+        const f = ((d - (this.radial ? 110 : 95)) / d) * (this.radial ? 0.03 : 0.06) * a * w;
         p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f;
       }
       // gravity (or, in radial mode, a pull towards the node's ring) + integrate
@@ -179,6 +183,20 @@
           const k = ((d * this.ring - r) / r) * 0.12 * a;
           n.vx += n.x * k;
           n.vy += n.y * k;
+          // Sit in the same direction as the node(s) one ring in, so each country's branch fans out from it.
+          let sx = 0, sy = 0;
+          for (const id of this.neighbors.get(n.id)) {
+            if (this.depth.get(id) !== d - 1) continue;
+            const m = this.byId.get(id);
+            const mr = Math.sqrt(m.x * m.x + m.y * m.y) || 1;
+            sx += m.x / mr; sy += m.y / mr;
+          }
+          const sl = Math.sqrt(sx * sx + sy * sy);
+          if (sl > 0 && d > 1) {
+            const tx = (sx / sl) * d * this.ring, ty = (sy / sl) * d * this.ring;
+            n.vx += (tx - n.x) * 0.02 * a;
+            n.vy += (ty - n.y) * 0.02 * a;
+          }
         } else {
           n.vx -= n.x * 0.012 * a;
           n.vy -= n.y * 0.012 * a;
