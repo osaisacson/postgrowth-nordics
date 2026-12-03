@@ -649,9 +649,15 @@ function cleanConfig(c) {
       hidden: !!col.hidden,
       link_to: col.type === 'link' ? parseInt(col.link_to, 10) || null : null,
       hint: String(col.hint || '').slice(0, 200),
+      ...(col.display === 'text' || col.display === 'badges' ? { display: col.display } : {}),
     };
   });
   const keys = columns.map((x) => x.key);
+  // Columns hidden in the list view, per group button ('' = alphabetical). The sheet always shows all.
+  const views = {};
+  if (c.views && typeof c.views === 'object')
+    for (const [g, v] of Object.entries(c.views))
+      if ((g === '' || keys.includes(g)) && v && Array.isArray(v.hidden)) views[g] = { hidden: v.hidden.filter((k) => keys.includes(k)).slice(0, 30) };
   return {
     columns,
     title: keys.includes(c.title) ? c.title : keys[0] || null,
@@ -661,6 +667,7 @@ function cleanConfig(c) {
     approval: !!c.approval,
     intro: String(c.intro || '').slice(0, 2000),
     add_label: String(c.add_label || '').slice(0, 80),
+    views,
   };
 }
 

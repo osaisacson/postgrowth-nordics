@@ -1662,6 +1662,7 @@
   const colOf = (sec, key) => cols(sec).find((c) => c.key === key);
   const visibleCols = (sec) => cols(sec).filter((c) => !c.hidden || S.site.admin);
   const tableState = {}; // section id -> { query, group }
+  const sheetState = {}; // section id -> { query, sort, desc }
 
   // One cell value as DOM: links, tags as pills, links to other rows.
   function valueNode(e, col, { pills = false, max = 0 } = {}) {
@@ -1712,24 +1713,292 @@
       .map(([k, es]) => [k, es.sort(byTitle)]);
   }
 
+  // ---------- tables: a styled view (default) and an editable sheet (?sheet)
+  // Both share one list of columns: adding, renaming or moving a column in the sheet changes the view too.
+  // Hiding a column only affects the view, and is remembered separately for each group button.
+  const isSheet = () => new URLSearchParams(location.search).has('sheet');
+  const caret = '<path d="m6 9 6 6 6-6"/>';
+  ICON.grid = '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M9.5 4.5v15"/>';
+  ICON.list = '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>';
+
+  async function saveConfig(sec, change) {
+    const cfg = JSON.parse(JSON.stringify(sec.config));
+    change(cfg);
+    await api('sections/' + sec.id, { method: 'PATCH', body: { config: cfg } });
+    await reload();
+    render();
+  }
+  const groupsOf = (cfg) => {
+    const g = [...(cfg.groups || [])];
+    return g.length ? g : [''];
+  };
+  // Columns hidden in the view for one group button. Until an admin hides something there, a grouping
+  // uses the alphabetical view's choice, and that one starts from the columns not marked "list".
+  function hiddenIn(sec, g) {
+    const v = sec.config.views || {};
+    if (v[g] && Array.isArray(v[g].hidden)) return new Set(v[g].hidden);
+    if (v[''] && Array.isArray(v[''].hidden)) return new Set(v[''].hidden);
+    return new Set(cols(sec).filter((c) => !c.list && c.key !== sec.config.title).map((c) => c.key));
+  }
+  const asBadges = (c) => (c.display ? c.display === 'badges' : c.type === 'tags' || c.type === 'link');
+
+  function tableHead(inner, sec, sheet) {
+    const admin = S.site.admin;
+    const cfg = sec.config;
+    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
+    const tools = el('div', { class: 'page-tools' });
+    tools.append(
+      sheet
+        ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
+        : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + '?sheet' }, svg(ICON.grid, 'width="15" height="15"'), admin || cfg.public_edit ? t('Edit as sheet') : cfg.public_add ? t('Add in the sheet') : t('Open as sheet'))
+    );
+    if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Table settings'), 'aria-label': t('Table settings'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
+    head.append(tools);
+    inner.append(head);
+    if (cfg.intro && !sheet) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
+  }
+
+  function renderTable(inner, sec) {
+    if (isSheet()) return renderSheet(inner, sec);
+    const cfg = sec.config;
+    const admin = S.site.admin;
+    const st = (tableState[sec.id] ||= { query: '', group: 0 });
+    const all = idx().bySec.get(sec.id) || [];
+    const groups = groupsOf(cfg);
+    if (st.group >= groups.length) st.group = 0;
+    const groupKey = groups[st.group] || '';
+    const hidden = hiddenIn(sec, groupKey);
+    let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key) && c.key !== groupKey);
+    if (!shownCols.length && cols(sec).length) shownCols = [colOf(sec, cfg.title) || cols(sec)[0]];
+    tableHead(inner, sec, false);
+
+    const pending = all.filter((e) => e.pending);
+    if (admin && pending.length) {
+      const box = el('div', { class: 'pending-box' }, el('h3', {}, t('Waiting for approval ({n})', { n: pending.length })));
+      for (const e of pending)
+        box.append(
+          el(
+            'div',
+            { class: 'pending-row' },
+            el('a', { href: e.url }, e.title),
+            el('span', { class: 'muted' }, shownCols.filter((c) => c.key !== cfg.title).map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
+            el('span', { style: { flex: 1 } }),
+            el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')),
+            el('button', { class: 'btn danger', type: 'button', onclick: () => deleteRow(e) }, t('Delete'))
+          )
+        );
+      inner.append(box);
+    }
+
+    const live = all.filter((e) => !e.pending);
+    const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
+    inner.append(search);
+    if (groups.length > 1)
+      inner.append(
+        el(
+          'div',
+          { class: 'group-bar' },
+          el('span', { class: 'group-label' }, t('Group')),
+          el(
+            'div',
+            { class: 'segmented', role: 'group' },
+            groups.map((g, i) => el('button', { type: 'button', 'aria-pressed': String(i === st.group), onclick: () => { st.group = i; render(); } }, g ? colOf(sec, g)?.label || g : t('Alphabetically')))
+          )
+        )
+      );
+    // Admins: columns hidden in this view, one click to show them again.
+    const hiddenCols = admin ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey) : [];
+    if (hiddenCols.length)
+      inner.append(
+        el(
+          'div',
+          { class: 'hidden-cols' },
+          el('span', { class: 'muted' }, t('Hidden here:')),
+          hiddenCols.map((c) =>
+            el('button', { type: 'button', class: 'chip-btn', title: t('Show "{name}" in this view', { name: c.label }), onclick: () => setHidden(sec, groupKey, c.key, false) }, svg(ICON.plus, 'width="11" height="11"'), c.label)
+          )
+        )
+      );
+    const box = el('div', { class: 'groups' });
+    inner.append(box);
+    if (cfg.public_add && !admin)
+      inner.append(el('p', { class: 'add-line' }, el('a', { href: secUrl(sec) + '?sheet' }, svg(ICON.plus, 'width="13" height="13"'), cfg.add_label || t('Add a row…'))));
+
+    const th = (c) => {
+      const cell = el('th', { scope: 'col' }, el('span', {}, c.label));
+      if (admin) cell.append(el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => viewColumnMenu(e.currentTarget, sec, c, groupKey) }, svg(caret, 'width="13" height="13"')));
+      return cell;
+    };
+    const draw = () => {
+      const q = norm(st.query);
+      const shown = live.filter((e) => !q || q.split(' ').every((w) => norm(visibleCols(sec).map((c) => e.row.data[c.key] || '').join(' ')).includes(w)));
+      box.replaceChildren();
+      if (!shown.length) return box.append(el('p', { class: 'muted' }, live.length ? t('Nothing matches that search.') : t('Nothing here yet.')));
+      for (const [name, es] of groupEntries(sec, shown, groupKey)) {
+        if (name) box.append(el('h2', { class: 'group-title' }, name));
+        box.append(
+          el(
+            'div',
+            { class: 'table-wrap' },
+            el(
+              'table',
+              { class: 'data' },
+              el('thead', {}, el('tr', {}, shownCols.map(th))),
+              el(
+                'tbody',
+                {},
+                es.map((e) =>
+                  el(
+                    'tr',
+                    { 'data-href': e.url },
+                    shownCols.map((c) => el('td', {}, c.key === cfg.title ? el('a', { class: 'row-link', href: e.url }, e.title) : valueNode(e, c, { pills: asBadges(c) })))
+                  )
+                )
+              )
+            )
+          )
+        );
+        // Narrow screens: compact cards instead of the table.
+        const meta = shownCols.filter((c) => c.key !== cfg.title && !asBadges(c) && c.type !== 'long');
+        const chip = shownCols.find((c) => c.key !== cfg.title && asBadges(c));
+        box.append(
+          el(
+            'ul',
+            { class: 'cards' },
+            es.map((e) =>
+              el(
+                'li',
+                { class: 'card', 'data-href': e.url },
+                el('a', { class: 'card-title', href: e.url }, e.title),
+                el('span', { class: 'card-meta' }, meta.map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
+                chip ? valueNode(e, chip, { pills: true, max: 3 }) : null
+              )
+            )
+          )
+        );
+      }
+    };
+    search.addEventListener('input', () => {
+      st.query = search.value;
+      draw();
+    });
+    draw();
+  }
+
+  function setHidden(sec, g, key, hide) {
+    const cur = hiddenIn(sec, g);
+    if (hide) cur.add(key);
+    else cur.delete(key);
+    return saveConfig(sec, (cfg) => {
+      cfg.views = cfg.views || {};
+      cfg.views[g] = { ...(cfg.views[g] || {}), hidden: [...cur] };
+    });
+  }
+
+  // The caret on a column in the view: how it shows, hiding, and group buttons.
+  function viewColumnMenu(anchor, sec, c, g) {
+    const cfg = sec.config;
+    const inGroups = (cfg.groups || []).includes(c.key);
+    const canGroup = ['text', 'tags', 'link', 'date'].includes(c.type);
+    const groupName = g ? colOf(sec, g)?.label || g : t('Alphabetically');
+    showMenu(anchor, [
+      { label: c.label },
+      { text: t('Show as text'), check: !asBadges(c), run: () => saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).display = 'text')) },
+      { text: t('Show as badges'), check: asBadges(c), run: () => saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).display = 'badges')) },
+      '-',
+      ...(c.key === cfg.title ? [] : [{ text: t('Hide when grouped by {name}', { name: groupName }), run: () => setHidden(sec, g, c.key, true) }]),
+      ...(canGroup
+        ? [
+            {
+              text: t('Group button'),
+              check: inGroups,
+              run: () =>
+                saveConfig(sec, (x) => {
+                  const gs = (x.groups || []).filter((k) => k !== c.key);
+                  if (!inGroups) gs.push(c.key);
+                  if (gs.length && !gs.includes('')) gs.push('');
+                  x.groups = gs.length === 1 && gs[0] === '' ? [] : gs;
+                }),
+            },
+          ]
+        : []),
+      ...(inGroups && (cfg.groups || [])[0] !== c.key ? [{ text: t('Make it the first group button'), run: () => saveConfig(sec, (x) => (x.groups = [c.key, ...x.groups.filter((k) => k !== c.key)])) }] : []),
+      ...(c.key !== cfg.title ? [{ text: t('Use as the name of each row'), run: () => saveConfig(sec, (x) => (x.title = c.key)) }] : []),
+      '-',
+      { text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') },
+    ]);
+  }
+
+  // The caret on a column in the sheet (admins): the columns themselves.
+  function sheetColumnMenu(anchor, sec, c) {
+    const cfg = sec.config;
+    const i = cfg.columns.findIndex((x) => x.key === c.key);
+    const n = cfg.columns.length;
+    const edit = (fn) => saveConfig(sec, (x) => fn(x.columns.find((y) => y.key === c.key), x));
+    const insert = async (at) => {
+      const label = await dialog({ title: t('New column'), input: { placeholder: t('Column name') }, confirm: t('Add column') });
+      if (!label) return;
+      await saveConfig(sec, (x) => x.columns.splice(at, 0, { label, type: 'text', list: true }));
+    };
+    showMenu(anchor, [
+      { label: c.label },
+      {
+        text: t('Rename…'),
+        run: async () => {
+          const label = await dialog({ title: t('Rename column'), input: { value: c.label }, confirm: t('Save') });
+          if (label && label.trim()) await edit((col) => (col.label = label.trim()));
+        },
+      },
+      '-',
+      { label: t('Type') },
+      ...COLUMN_TYPES().map((o) => ({
+        text: o.label,
+        check: c.type === o.value,
+        run: async () => {
+          if (o.value !== 'link') return edit((col) => (col.type = o.value));
+          const others = tables().filter((x) => x.id !== sec.id);
+          if (!others.length) return toast(t('There is no other table to link to yet.'), true);
+          const v = await dialog({ title: t('Link to which table?'), select: { options: others.map((x) => ({ value: String(x.id), label: x.name })), value: String(c.link_to || others[0].id) }, confirm: t('Save') });
+          if (v) await edit((col) => ((col.type = 'link'), (col.link_to = parseInt(v, 10))));
+        },
+      })),
+      '-',
+      { text: t('Required'), check: !!c.required, run: () => edit((col) => (col.required = !c.required)) },
+      { text: t('Private (only admins can see it)'), check: !!c.hidden, run: () => edit((col) => (col.hidden = !c.hidden)) },
+      '-',
+      ...(i > 0 ? [{ text: t('Move left'), run: () => saveConfig(sec, (x) => x.columns.splice(i - 1, 0, ...x.columns.splice(i, 1))) }] : []),
+      ...(i < n - 1 ? [{ text: t('Move right'), run: () => saveConfig(sec, (x) => x.columns.splice(i + 1, 0, ...x.columns.splice(i, 1))) }] : []),
+      { text: t('Insert column left'), run: () => insert(i) },
+      { text: t('Insert column right'), run: () => insert(i + 1) },
+      '-',
+      ...(c.key === cfg.title
+        ? []
+        : [
+            {
+              text: t('Delete column'),
+              danger: true,
+              run: async () => {
+                const ok = await confirmDlg(t('Delete the column "{name}"?', { name: c.label }), t('The column disappears from the sheet and the list. Its values are kept, so adding a column with the same name brings them back.'), t('Delete'), true);
+                if (ok) await saveConfig(sec, (x) => x.columns.splice(i, 1));
+              },
+            },
+          ]),
+    ]);
+  }
+
   // A table is shown as a small spreadsheet: everyone sees every row, and (where the admins allow it)
   // anyone can type straight into the cells or into the empty row at the bottom. A row is saved when
   // the cursor leaves it. Every save is logged and can be undone from the change log.
-  function renderTable(inner, sec) {
+  function renderSheet(inner, sec) {
     const cfg = sec.config;
     const admin = S.site.admin;
-    const st = (tableState[sec.id] ||= { query: '', sort: null, desc: false });
+    const st = (sheetState[sec.id] ||= { query: '', sort: null, desc: false });
     const all = idx().bySec.get(sec.id) || [];
     const canEdit = admin || !!cfg.public_edit;
     const canAdd = admin || !!cfg.public_add;
     const gridCols = cols(sec).filter((c) => !c.hidden || admin || canAdd);
 
-    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
-    const tools = el('div', { class: 'page-tools' });
-    if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Table settings'), 'aria-label': t('Table settings'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
-    head.append(tools);
-    inner.append(head);
-    if (cfg.intro) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
+    tableHead(inner, sec, true);
     if (!admin && (canAdd || canEdit))
       inner.append(
         el(
@@ -1855,7 +2124,7 @@
       const tr = el('tr', { class: 'row-new', 'data-row': 'new' });
       tr.append(el('td', { class: 'rownum' }, svg(ICON.plus, 'width="12" height="12"')));
       gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', true, i === 0 ? cfg.add_label || t('Add a row…') : ''))));
-      if (canEdit) tr.append(el('td', { class: 'row-tail' }));
+      if (canEdit || admin) tr.append(el('td', { class: 'row-tail' }));
       watchRow(tr, null);
       return tr;
     };
@@ -1903,7 +2172,8 @@
             c.label,
             c.hidden ? el('span', { class: 'muted' }, ' (' + t('private') + ')') : null,
             st.sort === c.key ? (st.desc ? ' ↓' : ' ↑') : null
-          )
+          ),
+          admin ? el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => sheetColumnMenu(e.currentTarget, sec, c) }, svg(caret, 'width="13" height="13"')) : null
         );
       const body = el('tbody');
       shown.forEach((e, n) => {
@@ -1913,7 +2183,7 @@
           const privateCell = c.hidden && !admin;
           tr.append(el('td', {}, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending, privateCell ? t('private') : '')));
         }
-        if (canEdit) tr.append(rowTail(e));
+        if (canEdit || admin) tr.append(rowTail(e));
         if (canEdit && !e.pending) watchRow(tr, e);
         body.append(tr);
       });
@@ -1922,7 +2192,28 @@
         el(
           'table',
           { class: 'sheet' },
-          el('thead', {}, el('tr', {}, el('th', { class: 'rownum' }), gridCols.map(th), canEdit ? el('th', { class: 'row-tail' }) : null)),
+          el(
+            'thead',
+            {},
+            el(
+              'tr',
+              {},
+              el('th', { class: 'rownum' }),
+              gridCols.map(th),
+              canEdit || admin
+                ? el(
+                    'th',
+                    { class: 'row-tail' },
+                    admin
+                      ? el('button', { type: 'button', class: 'add-col', title: t('Add column'), 'aria-label': t('Add column'), onclick: async () => {
+                          const label = await dialog({ title: t('New column'), input: { placeholder: t('Column name') }, confirm: t('Add column') });
+                          if (label) await saveConfig(sec, (x) => x.columns.push({ label, type: 'text', list: true }));
+                        } }, svg(ICON.plus, 'width="14" height="14"'))
+                      : null
+                  )
+                : null
+            )
+          ),
           body
         )
       );
@@ -2132,8 +2423,8 @@
   async function newSectionFlow() {
     const kind = await dialog({
       title: t('New section'),
-      text: t('Pages are texts that admins write. A table is a list that visitors can add to, like members, a library or events.'),
-      select: { options: [{ value: 'pages', label: t('Pages') }, { value: 'table', label: t('Table') }], value: 'pages' },
+      text: t('A text section holds pages that admins write. A table is a list everyone can see and add to, like members, a library or events, with a sheet for editing.'),
+      select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table') }], value: 'pages' },
       confirm: t('Next'),
     });
     if (!kind) return;
@@ -2143,10 +2434,8 @@
     S.openSections.add(r.id);
     saveOpen();
     await reload();
-    if (kind === 'table') {
-      navigate('/' + r.slug);
-      tableSettings(sections().find((s) => s.id === r.id));
-    } else render();
+    if (kind === 'table') navigate('/' + r.slug + '?sheet');
+    else render();
   }
 
   function tableMenu(anchor, sec) {

@@ -4,7 +4,7 @@ A small website for a network or group, that admins edit in the browser and visi
 It runs on Cloudflare's **free plan** and costs nothing to host.
 
 - **Pages** that admins write in the browser, Obsidian-style: live preview, `[[links]]` between pages, a graph of how everything connects, images, and a full history of every page.
-- **Tables** (lists such as People, Library, Events) shown as a minimal spreadsheet. Everyone sees every row, and visitors type straight into the cells or into the empty row at the bottom, like a shared Google Sheet. Every change is logged, admins can get an email about each change, and any change can be undone.
+- **Tables** (lists such as People, Library, Events). Each table has a styled list view, with group buttons, badges and a page per row, and an **Edit as sheet** button that opens a minimal spreadsheet. In the sheet, visitors type straight into the cells or into the empty row at the bottom, like a shared Google Sheet. Both views share the same columns. Every change is logged, admins can get an email about each change, and any change can be undone.
 - **Admins** log in at `/admin` with email and password, and invite other admins by email.
 - **Protection** against floods of rows and against costs (see [Limits and costs](#limits-and-costs)).
 - English or Swedish menus (Settings → Language). Other languages can be added in `public/i18n.js`.
@@ -135,6 +135,7 @@ Logged in as admin:
 - **My account**: turn "Email me about changes" on or off for yourself, and change your password. Each admin decides for themselves; the first admin has it on.
 - **Admins**: invite other admins by email. Any admin can invite more.
 - **New section** in the menu: choose *Pages* for texts you write, or *Table* for a list visitors can add to.
+- **Column menus** (the small caret on a column, admins only). In the list view you can show a column as text or badges, hide it (remembered separately for each group button), make it a group button, or use it as each row's name. In the sheet you can rename, change type, make it required or private, move, insert and delete columns.
 - A table's ⋯ menu → **Table settings**: columns and their types, which are required or private (private columns are only visible to admins), whether visitors can add or edit, and whether new rows need approval.
 - Already have a spreadsheet? Save it as CSV and use ⋯ → **Import CSV**. Columns are matched by name.
 
