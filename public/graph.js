@@ -16,6 +16,7 @@
       // radial: the current node is pinned in the middle and everything else settles in rings by how
       // many steps away it is (the full map's "by location" view: network, countries, nodes, people).
       this.radial = !!opts.radial;
+      this.spacious = !!opts.spacious; // full map: more room between nodes
       this.bindEvents();
       this.ro = new ResizeObserver(() => this.resize());
       this.ro.observe(canvas.parentElement);
@@ -88,6 +89,7 @@
     }
 
     radius(n) {
+      if (n.home) return 13;
       const d = this.degree.get(n.id) || 0;
       return (n.id === this.current ? 6 : 3.5) + Math.min(6, Math.sqrt(d) * 1.1);
     }
@@ -138,7 +140,7 @@
           let d2 = dx * dx + dy * dy;
           if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.5; }
           if (d2 > 250000) continue;
-          const f = ((this.radial ? -2600 : -1800) * a) / d2;
+          const f = ((this.radial ? -2600 : this.spacious ? -4200 : -1800) * a) / d2;
           const d = Math.sqrt(d2);
           const fx = (dx / d) * f, fy = (dy / d) * f;
           p.vx += fx; p.vy += fy; q.vx -= fx; q.vy -= fy;
@@ -171,7 +173,7 @@
         // In radial mode, links between rings (parent and child) pull hardest; links within a ring are loose.
         let w = 1;
         if (this.radial && this.depth.has(p.id) && this.depth.has(q.id)) w = Math.abs(this.depth.get(p.id) - this.depth.get(q.id)) === 1 ? 1 : 0.2;
-        const f = ((d - (this.radial ? 110 : 95)) / d) * (this.radial ? 0.03 : 0.06) * a * w;
+        const f = ((d - (this.radial ? 110 : this.spacious ? 140 : 95)) / d) * (this.radial ? 0.03 : 0.06) * a * w;
         p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f;
       }
       // gravity (or, in radial mode, a pull towards the node's ring) + integrate
@@ -198,8 +200,8 @@
             n.vy += (ty - n.y) * 0.02 * a;
           }
         } else {
-          n.vx -= n.x * 0.012 * a;
-          n.vy -= n.y * 0.012 * a;
+          n.vx -= n.x * (this.spacious ? 0.006 : 0.012) * a;
+          n.vy -= n.y * (this.spacious ? 0.006 : 0.012) * a;
         }
         if (n === this.drag) { n.vx = n.vy = 0; continue; }
         n.vx *= 0.6; n.vy *= 0.6;
@@ -255,13 +257,27 @@
         const r = this.radius(n) * Math.max(0.6, Math.min(1.6, this.t.k));
         const dim = focus && n !== focus && !nb.has(n.id);
         ctx.globalAlpha = dim ? 0.3 : 1;
-        ctx.fillStyle = n.ghost ? colGhost : n.id === this.current || n === focus ? colCurrent : n.color || colNode;
-        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        if (n.home) {
+          // The network's logo: a pale halo, a green ring and a pale core.
+          const s = r / 15;
+          ctx.fillStyle = '#e8f9e9';
+          ctx.beginPath(); ctx.arc(p.x, p.y, 15 * s, 0, Math.PI * 2); ctx.fill();
+          ctx.lineWidth = 1.6 * s;
+          ctx.fillStyle = '#84cb71'; ctx.strokeStyle = '#2bb274';
+          ctx.beginPath(); ctx.arc(p.x, p.y, 11.5 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#e8f9e9'; ctx.strokeStyle = '#35b574';
+          ctx.beginPath(); ctx.arc(p.x, p.y, 6 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        } else {
+          ctx.fillStyle = n.ghost ? colGhost : n.id === this.current || n === focus ? colCurrent : n.color || colNode;
+          ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        }
         const showLabel = this.t.k >= this.labelZoom || n === focus || n.id === this.current;
         if (showLabel) {
-          ctx.fillStyle = colText;
+          ctx.fillStyle = n.textColor || colText;
           ctx.globalAlpha = dim ? 0.25 : 1;
+          if (n.home) ctx.font = `600 ${fontPx + 1}px ${css('--font') || 'system-ui, sans-serif'}`;
           wrapText(ctx, n.label, p.x, p.y + r + 3, 120, fontPx + 2);
+          if (n.home) ctx.font = `${fontPx}px ${css('--font') || 'system-ui, sans-serif'}`;
         }
       }
       ctx.globalAlpha = 1;

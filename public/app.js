@@ -448,7 +448,6 @@
     const left = el('aside', { class: 'left' });
     left.append(el('a', { class: 'site-title', href: '/' }, S.site.title));
     if (S.site.settings && S.site.settings.tagline) left.append(el('div', { class: 'tagline' }, S.site.settings.tagline));
-    left.append(siteSearch());
     const nav = el('nav', { class: 'nav', 'aria-label': t('Sections') });
     const admin = S.site.admin;
     const h = home();
@@ -717,7 +716,12 @@
       ids = new Set([...pages().map((p) => 'p' + p.id), ...ghosts.keys(), ...[...I.entries.values()].filter((e) => !e.pending).map((e) => e.id), ...I.tags.keys()]);
     }
     return {
-      nodes: [...ids].map((id) => ({ id, label: label(id), ghost: id.startsWith('g:'), color: color(id) })),
+      nodes: [...ids].map((id) => {
+        const n = { id, label: label(id), ghost: id.startsWith('g:'), color: color(id), home: !!home() && id === 'p' + home().id };
+        // In a view of one tag column other than the first (e.g. "by topic"), its tags are purple.
+        if (lens && id.startsWith('tag:') && mapLenses()[0]?.hub !== lens.hub) (n.color = '#b9a0dc'), (n.textColor = '#6b3fa0');
+        return n;
+      }),
       links: links.filter((l) => ids.has(l.source) && ids.has(l.target)),
       current: cur,
     };
@@ -1820,7 +1824,7 @@
     inner.append(card);
     requestAnimationFrame(() => {
       const d = graphData(centre, 'global', lens);
-      graph = new PGSGraph(canvas, { ...d, labelZoom: 0.4, radial: !lens || lens === lenses[0], onClick: openNode });
+      graph = new PGSGraph(canvas, { ...d, labelZoom: 0.4, radial: !lens || lens === lenses[0], spacious: true, onClick: openNode });
     });
   }
 

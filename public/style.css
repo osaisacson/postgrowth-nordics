@@ -574,3 +574,5 @@ table.data td a:not(.pill) { text-decoration: none; }
 table.data td a:not(.pill):hover { text-decoration: underline; }
 table.data td a:not(.pill) { color: var(--text); }
 table.data td a:not(.pill):hover { color: var(--accent); }
+/* Phones and narrow screens: no "On this page" list under the page, as on the original site. */
+@media (max-width: 1100px) { .toc { display: none; } }

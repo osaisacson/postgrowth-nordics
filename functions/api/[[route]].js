@@ -273,6 +273,52 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
     return json({ email: me, notify: !!(row && row.notify), email_configured: emailConfigured(mailEnvFrom(env, settings)) });
   }
 
+  // Shared option lists (e.g. Topics, Countries), keyed by the tag column's name as a slug.
+  // Values in use in the tables are always offered too; these lists add the ones not used yet.
+  if (parts[0] === 'lists' && method === 'PATCH') {
+    const lists = {};
+    if (body.lists && typeof body.lists === 'object')
+      for (const [hub, vals] of Object.entries(body.lists).slice(0, 30))
+        if (Array.isArray(vals)) lists[String(hub).slice(0, 60)] = [...new Set(vals.map((v) => String(v).replace(/[,;\n]/g, ' ').trim().slice(0, 80)).filter(Boolean))].slice(0, 2000);
+    await putSettings(db, [['lists', JSON.stringify(lists)]]);
+    return json({ ok: true });
+  }
+  // Rename a shared value everywhere it is used (every tag column with that name, in every table).
+  if (parts[0] === 'lists' && parts[1] === 'rename' && method === 'POST') {
+    const hub = String(body.hub || ''), from = String(body.from || '').trim(), to = String(body.to || '').replace(/[,;\n]/g, ' ').trim().slice(0, 80);
+    if (!hub || !from || !to) return json({ error: t('Name is missing') }, 400);
+    const slug = (x) => String(x || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ø/g, 'o').replace(/æ/g, 'ae').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
+    const lower = (x) => x.normalize('NFC').toLowerCase();
+    const secs = (await db.prepare("SELECT id, config FROM sections WHERE kind = 'table'").all()).results;
+    let changed = 0;
+    for (const sec of secs) {
+      const cfg = safeJson(sec.config);
+      const keys = (cfg.columns || []).filter((c) => c.type === 'tags' && slug(c.label) === hub).map((c) => c.key);
+      if (!keys.length) continue;
+      const rows = (await db.prepare('SELECT * FROM table_rows WHERE section_id = ?').bind(sec.id).all()).results;
+      const stmts = [];
+      for (const row of rows) {
+        const data = safeJson(row.data);
+        let hit = false;
+        for (const k of keys) {
+          if (!data[k]) continue;
+          const parts2 = String(data[k]).split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+          const next = [...new Set(parts2.map((x) => (lower(x) === lower(from) ? to : x)))];
+          if (next.join(', ') !== parts2.join(', ')) (data[k] = next.join(', ')), (hit = true);
+        }
+        if (!hit) continue;
+        changed++;
+        stmts.push(db.prepare("UPDATE table_rows SET data = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(data), row.id));
+        stmts.push(await logChange(db, { section_id: sec.id, row_id: row.id, action: 'edit', before: rowSnapshot(row), after: JSON.stringify({ data, status: row.status }), admin: me }));
+      }
+      if (stmts.length) await db.batch(stmts);
+    }
+    const lists = safeJson(settings.lists);
+    if (Array.isArray(lists[hub])) lists[hub] = [...new Set(lists[hub].map((x) => (lower(x) === lower(from) ? to : x)))];
+    await putSettings(db, [['lists', JSON.stringify(lists)]]);
+    return json({ ok: true, changed });
+  }
+
   if (parts[0] === 'settings') {
     const mail = mailEnvFrom(env, settings);
     if (method === 'GET') {

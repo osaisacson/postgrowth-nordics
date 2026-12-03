@@ -43,7 +43,7 @@ export async function onRequest(context) {
     desc = describe(section.config.intro || '');
   }
   const data = JSON.stringify(site).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16));
-  const known = !slug || page || section || slug.startsWith('admin') || first === 'tags' || slug === 'map';
+  const known = !slug || page || section || slug.startsWith('admin') || first === 'tags' || slug === 'map' || slug === 'lists';
   if (slug === 'map') title = `Full map - ${site.title}`;
   const status = known ? 200 : 404;
 
