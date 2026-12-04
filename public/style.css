@@ -406,7 +406,6 @@ dialog.dlg-xl { width: min(760px, calc(100vw - 32px)); }
   .card .pills { margin-top: 4px; gap: 5px; }
   .card .pill { font-size: .78rem; padding: 0 9px; }
 }
-table.data td:first-child, table.data th:first-child { min-width: 150px; }
 
 /* ---------- column menus ---------- */
 table.data th { white-space: nowrap; }
@@ -547,3 +546,10 @@ table.data.no-head.grouped tbody:first-of-type tr.group-row th { padding-top: 0;
 .admin-bar .segmented button { font-size: .78rem; padding: 4px 12px; }
 .admin-bar .group-label { font-size: 12.5px; }
 .chip-btn.solid { border-style: solid; color: var(--text); }
+
+/* Column widths by content */
+table.data .col-title { width: 1%; white-space: nowrap; padding-right: 28px; }
+table.data .col-text, table.data .col-date, table.data .col-email { min-width: 9em; max-width: 22em; }
+table.data .col-tags { min-width: 14em; }
+table.data .col-long { min-width: 18em; }
+table.data th.col-title { white-space: nowrap; }

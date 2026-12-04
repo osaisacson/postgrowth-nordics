@@ -1769,8 +1769,11 @@
     const box = el('div', { class: 'groups' });
     inner.append(box);
 
+    // Column widths follow the content: names stay on one line, short texts are narrow, and
+    // longer texts and tags share the rest.
+    const colClass = (c) => (c.key === cfg.title ? 'col-title' : asBadges(c) ? 'col-tags' : 'col-' + c.type);
     const th = (c) => {
-      const cell = el('th', { scope: 'col' }, el('span', {}, c.label));
+      const cell = el('th', { scope: 'col', class: colClass(c) }, el('span', {}, c.label));
       if (admin) cell.append(el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => viewColumnMenu(e.currentTarget, sec, c) }, svg(caret, 'width="13" height="13"')));
       return cell;
     };
@@ -1807,7 +1810,7 @@
                   el(
                     'tr',
                     { 'data-href': e.url },
-                    shownCols.map((c) => el('td', {}, c.key === cfg.title ? el('a', { class: 'row-link', href: e.url }, e.title) : valueNode(e, c, { pills: asBadges(c) })))
+                    shownCols.map((c) => el('td', { class: colClass(c) }, c.key === cfg.title ? el('a', { class: 'row-link', href: e.url }, e.title) : valueNode(e, c, { pills: asBadges(c) })))
                   )
                 )
               )
