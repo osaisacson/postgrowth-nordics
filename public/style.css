@@ -609,3 +609,24 @@ table.data tr.group-row:hover { background: none; }
 .copy-row { display: flex; gap: 8px; align-items: center; }
 .copy-row input { flex: 1; font-family: var(--mono); }
 .copy-row code { font-family: var(--mono); background: var(--bg-soft); padding: 4px 8px; border-radius: 6px; }
+
+/* Sheet columns: drag to move, drag the right edge to resize */
+table.sheet { width: max-content; min-width: 100%; }
+table.sheet thead th[draggable="true"] { cursor: grab; }
+table.sheet thead th.dragging { opacity: .45; }
+table.sheet thead th.drop-before { box-shadow: inset 3px 0 0 var(--accent); }
+table.sheet thead th.drop-after { box-shadow: inset -3px 0 0 var(--accent); }
+.col-resize { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 3; }
+.col-resize:hover, .col-resize:active { background: var(--accent-soft); box-shadow: inset -2px 0 0 var(--accent); }
+table.sheet td .cell { width: 100%; box-sizing: border-box; }
+table.sheet tr.row-focus td { background: var(--accent-soft); transition: background 1s; }
+
+/* Rich text editor for long-text cells */
+.rich-pop { position: fixed; z-index: 1000; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.15); display: flex; flex-direction: column; max-height: 320px; }
+.rich-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-soft); border-radius: 10px 10px 0 0; }
+.rich-btn { font: inherit; font-size: 13px; border: 1px solid transparent; background: none; border-radius: 6px; padding: 3px 8px; cursor: pointer; color: var(--text); }
+.rich-btn:hover { background: #fff; border-color: var(--border); }
+.rich-btn.b { font-weight: 700; } .rich-btn.i { font-style: italic; font-family: var(--serif); }
+.rich-area { padding: 10px 14px; overflow: auto; min-height: 140px; outline: none; font-size: 14px; line-height: 1.55; }
+.rich-area p { margin: 0 0 .6em; } .rich-area ul, .rich-area ol { margin: 0 0 .6em; padding-left: 1.4em; }
+.long-text ul, .long-text ol { padding-left: 1.4em; }

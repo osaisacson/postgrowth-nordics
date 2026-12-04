@@ -717,6 +717,7 @@ function cleanConfig(c) {
       hint: String(col.hint || '').slice(0, 200),
       ...(col.display === 'text' || col.display === 'badges' ? { display: col.display } : {}),
       ...(col.type === 'tags' && col.map_label ? { map_label: String(col.map_label).slice(0, 40) } : {}),
+      ...(parseInt(col.width, 10) > 0 ? { width: Math.max(60, Math.min(800, parseInt(col.width, 10))) } : {}),
       ...(key === EDITED_BY ? { auto: true, type: 'text', required: false } : {}),
     };
   });

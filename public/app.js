@@ -1878,7 +1878,7 @@
       if (pills) return el('span', { class: 'pills' }, items, more ? el('span', { class: 'pill pill-more' }, '+' + more) : null);
       return el('span', {}, items.map((n, i) => [i ? ', ' : '', n]));
     }
-    if (col.type === 'long') return el('div', { class: 'long-text' }, v.split(/\n{2,}/).map((para) => el('p', {}, para)));
+    if (col.type === 'long') return el('div', { class: 'long-text', html: richHtml(v) });
     return el('span', {}, v);
   }
 
@@ -1898,6 +1898,118 @@
     return [...groups.entries()]
       .sort((a, b) => (a[0] === other) - (b[0] === other) || a[0].localeCompare(b[0], S.site.lang))
       .map(([k, es]) => [k, es.sort(byTitle)]);
+  }
+
+  // ---------- rich text in "Long text (rich)" columns
+  // Stored as a small, safe subset of Markdown: **bold**, *italic*, [links](https://...), lists and paragraphs.
+  // Anyone can write in tables, so this never lets raw HTML through.
+  function richHtml(md) {
+    const e = (x) => esc(x);
+    const inline = (txt) => {
+      let h = e(txt);
+      h = h.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, label, url) => `<a href="${url}" target="_blank" rel="noopener nofollow" class="external">${label}</a>`);
+      h = h.replace(/(^|[\s(])((?:https?:\/\/)[^\s<)]+)/g, (m, pre, url) => `${pre}<a href="${url}" target="_blank" rel="noopener nofollow" class="external">${url.replace(/^https?:\/\/(www\.)?/, '')}</a>`);
+      h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      h = h.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, '$1<em>$2</em>');
+      h = h.replace(/(^|[^_\w])_([^_\s][^_]*)_(?!\w)/g, '$1<em>$2</em>');
+      return h;
+    };
+    return String(md || '')
+      .replace(/\r\n?/g, '\n')
+      .split(/\n{2,}/)
+      .map((block) => {
+        const lines = block.split('\n').filter((l) => l.trim());
+        if (!lines.length) return '';
+        if (lines.every((l) => /^\s*[-*•]\s+/.test(l))) return '<ul>' + lines.map((l) => '<li>' + inline(l.replace(/^\s*[-*•]\s+/, '')) + '</li>').join('') + '</ul>';
+        if (lines.every((l) => /^\s*\d+[.)]\s+/.test(l))) return '<ol>' + lines.map((l) => '<li>' + inline(l.replace(/^\s*\d+[.)]\s+/, '')) + '</li>').join('') + '</ol>';
+        return '<p>' + lines.map(inline).join('<br>') + '</p>';
+      })
+      .join('');
+  }
+  // The editor's HTML back to that Markdown subset.
+  function htmlToMd(root) {
+    const walk = (n) => {
+      if (n.nodeType === 3) return n.nodeValue.replace(/ /g, ' ');
+      if (n.nodeType !== 1) return '';
+      const tag = n.tagName.toLowerCase();
+      const kids = () => [...n.childNodes].map(walk).join('');
+      if (tag === 'br') return '\n';
+      if (tag === 'b' || tag === 'strong') { const k = kids(); return k.trim() ? `**${k.trim()}**` : k; }
+      if (tag === 'i' || tag === 'em') { const k = kids(); return k.trim() ? `*${k.trim()}*` : k; }
+      if (tag === 'a') { const href = n.getAttribute('href') || ''; const k = kids(); return /^(https?:|mailto:)/i.test(href) ? `[${k || href}](${href})` : k; }
+      if (tag === 'ul' || tag === 'ol') return '\n\n' + [...n.children].map((li, i) => (tag === 'ol' ? `${i + 1}. ` : '- ') + walk(li).replace(/\n+/g, ' ').trim()).join('\n') + '\n\n';
+      if (tag === 'p' || tag === 'div' || /^h\d$/.test(tag)) return '\n\n' + kids() + '\n\n';
+      return kids();
+    };
+    return walk(root).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  // A small editor that opens under a long-text cell: bold, italic, link and lists, like a word processor.
+  function richEditor(textarea) {
+    let pop = null;
+    let quiet = false;
+    const close = () => {
+      if (!pop) return;
+      pop.remove();
+      pop = null;
+      document.removeEventListener('mousedown', outside, true);
+      quiet = true;
+      textarea.focus();
+      quiet = false;
+      textarea.blur(); // leaving the cell saves the row
+    };
+    const outside = (ev) => { if (pop && !pop.contains(ev.target) && ev.target !== textarea) close(); };
+    const open = () => {
+      if (pop || quiet || textarea.readOnly) return;
+      const area = el('div', { class: 'rich-area markdown', contenteditable: 'true', html: richHtml(textarea.value), role: 'textbox', 'aria-multiline': 'true', 'aria-label': textarea.getAttribute('aria-label') });
+      const sync = () => { textarea.value = htmlToMd(area); };
+      const cmd = (name, arg) => (ev) => { ev.preventDefault(); area.focus(); document.execCommand(name, false, arg); sync(); };
+      const linkBtn = async (ev) => {
+        ev.preventDefault();
+        const sel = window.getSelection();
+        const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+        document.removeEventListener('mousedown', outside, true);
+        const url = await dialog({ title: t('Add a link'), input: { placeholder: 'https://' }, confirm: t('Add') });
+        document.addEventListener('mousedown', outside, true);
+        if (!url) return area.focus();
+        const href = /^(https?:|mailto:)/i.test(url) ? url : 'https://' + url;
+        area.focus();
+        if (range) { sel.removeAllRanges(); sel.addRange(range); }
+        if (range && !range.collapsed) document.execCommand('createLink', false, href);
+        else document.execCommand('insertHTML', false, `<a href="${esc(href)}">${esc(url)}</a>`);
+        sync();
+      };
+      const b = (label, title, fn, cls = '') => el('button', { type: 'button', class: 'rich-btn ' + cls, title, 'aria-label': title, onmousedown: fn }, label);
+      pop = el(
+        'div',
+        { class: 'rich-pop' },
+        el('div', { class: 'rich-bar' },
+          b('B', t('Bold'), cmd('bold'), 'b'),
+          b('I', t('Italic'), cmd('italic'), 'i'),
+          b(t('Link'), t('Add a link'), linkBtn),
+          b('• ' + t('List'), t('Bulleted list'), cmd('insertUnorderedList')),
+          b('1. ' + t('List'), t('Numbered list'), cmd('insertOrderedList')),
+          el('span', { style: { flex: 1 } }),
+          el('button', { type: 'button', class: 'btn primary tiny', onmousedown: (ev) => { ev.preventDefault(); sync(); close(); } }, t('Done'))
+        ),
+        area
+      );
+      area.addEventListener('input', sync);
+      area.addEventListener('paste', (ev) => { ev.preventDefault(); document.execCommand('insertText', false, ev.clipboardData.getData('text/plain')); });
+      area.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); sync(); close(); }
+        if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') linkBtn(ev);
+      });
+      const r = textarea.getBoundingClientRect();
+      const w = Math.min(Math.max(r.width, 440), innerWidth - 16);
+      Object.assign(pop.style, { left: Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px', top: Math.min(r.top, innerHeight - 320) + 'px', width: w + 'px' });
+      document.body.append(pop);
+      document.addEventListener('mousedown', outside, true);
+      area.focus();
+      const sel = window.getSelection();
+      sel.selectAllChildren(area);
+      sel.collapseToEnd();
+    };
+    textarea.addEventListener('focus', open);
   }
 
   // ---------- shared option lists (/lists, admins only)
@@ -2421,6 +2533,7 @@
         input.addEventListener('focus', grow);
         input.addEventListener('input', grow);
         input.addEventListener('blur', () => (input.style.height = ''));
+        if (editable) richEditor(input);
       } else {
         input = el('input', { class: 'cell', type: c.type === 'date' ? 'date' : 'text', inputmode: c.type === 'url' ? 'url' : c.type === 'email' ? 'email' : null });
         if ((c.type === 'tags' || c.type === 'link') && editable) attachPicker(input, c);
@@ -2521,6 +2634,69 @@
       else cell.blur();
     });
 
+    // Admins: drag a column header to move the column, drag its right edge to change its width.
+    // Both are saved in the table's settings, so everyone sees the same layout.
+    const columnTools = (table) => {
+      if (!table) return;
+      const heads = [...table.querySelectorAll('thead th[data-key]')];
+      let dragKey = null;
+      for (const th of heads) {
+        th.draggable = true;
+        th.addEventListener('dragstart', (ev) => {
+          dragKey = th.dataset.key;
+          th.classList.add('dragging');
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', dragKey);
+        });
+        th.addEventListener('dragend', () => {
+          th.classList.remove('dragging');
+          heads.forEach((h) => h.classList.remove('drop-before', 'drop-after'));
+        });
+        th.addEventListener('dragover', (ev) => {
+          if (!dragKey || dragKey === th.dataset.key) return;
+          ev.preventDefault();
+          const r = th.getBoundingClientRect();
+          const after = ev.clientX > r.left + r.width / 2;
+          heads.forEach((h) => h.classList.remove('drop-before', 'drop-after'));
+          th.classList.add(after ? 'drop-after' : 'drop-before');
+        });
+        th.addEventListener('drop', async (ev) => {
+          ev.preventDefault();
+          const after = th.classList.contains('drop-after');
+          const from = dragKey, to = th.dataset.key;
+          dragKey = null;
+          if (!from || from === to) return;
+          await saveConfig(sec, (x) => {
+            const moving = x.columns.splice(x.columns.findIndex((col) => col.key === from), 1)[0];
+            const at = x.columns.findIndex((col) => col.key === to);
+            x.columns.splice(after ? at + 1 : at, 0, moving);
+          });
+        });
+        const grip = th.querySelector('.col-resize');
+        grip?.addEventListener('pointerdown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          th.draggable = false;
+          grip.setPointerCapture(ev.pointerId);
+          const x0 = ev.clientX, w0 = th.getBoundingClientRect().width;
+          const cells = [th, ...table.querySelectorAll(`tbody td:nth-child(${[...th.parentNode.children].indexOf(th) + 1})`)];
+          let w = w0;
+          const move = (e2) => {
+            w = Math.max(60, Math.min(800, Math.round(w0 + e2.clientX - x0)));
+            for (const cell of cells) Object.assign(cell.style, { width: w + 'px', minWidth: w + 'px', maxWidth: w + 'px' });
+          };
+          const up = async () => {
+            grip.removeEventListener('pointermove', move);
+            grip.removeEventListener('pointerup', up);
+            th.draggable = true;
+            if (Math.abs(w - w0) > 2) await saveConfig(sec, (x) => { const col = x.columns.find((col) => col.key === th.dataset.key); if (col) col.width = w; });
+          };
+          grip.addEventListener('pointermove', move);
+          grip.addEventListener('pointerup', up);
+        });
+      }
+    };
+
     const sortVal = (e, key) => (key ? e.row.data[key] || '' : e.row.id);
     const drawGrid = () => {
       const list = (idx().bySec.get(sec.id) || []).filter((e) => !e.pending || admin);
@@ -2536,7 +2712,7 @@
       const th = (c) =>
         el(
           'th',
-          { scope: 'col', class: 'col-' + c.type + (st.sort === c.key ? ' sorted' : '') },
+          { scope: 'col', class: 'col-' + c.type + (st.sort === c.key ? ' sorted' : ''), 'data-key': c.key, style: c.width ? { width: c.width + 'px', minWidth: c.width + 'px', maxWidth: c.width + 'px' } : null },
           el(
             'button',
             {
@@ -2553,7 +2729,8 @@
             c.hidden ? el('span', { class: 'muted' }, ' (' + t('private') + ')') : null,
             st.sort === c.key ? (st.desc ? ' ↓' : ' ↑') : null
           ),
-          admin ? el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => sheetColumnMenu(e.currentTarget, sec, c) }, svg(caret, 'width="13" height="13"')) : null
+          admin ? el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => sheetColumnMenu(e.currentTarget, sec, c) }, svg(caret, 'width="13" height="13"')) : null,
+          admin ? el('span', { class: 'col-resize', title: t('Drag to change the width'), 'aria-hidden': 'true' }) : null
         );
       const body = el('tbody');
       shown.forEach((e, n) => {
@@ -2561,7 +2738,7 @@
         tr.append(el('td', { class: 'rownum' }, el('a', { href: e.url, title: t('Open "{name}"', { name: e.title }) }, String(n + 1))));
         for (const c of gridCols) {
           const privateCell = c.hidden && !admin;
-          tr.append(el('td', {}, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending && !c.auto, privateCell ? t('private') : '')));
+          tr.append(el('td', { style: c.width ? { width: c.width + 'px', maxWidth: c.width + 'px' } : null }, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending && !c.auto, privateCell ? t('private') : '')));
         }
         if (canEdit || admin) tr.append(rowTail(e));
         if (canEdit && !e.pending) watchRow(tr, e);
@@ -2598,12 +2775,24 @@
         )
       );
       if (!shown.length && q) wrap.append(el('p', { class: 'muted' }, t('Nothing matches that search.')));
+      if (admin) columnTools(wrap.querySelector('table.sheet'));
     };
     search.addEventListener('input', () => {
       st.query = search.value;
       drawGrid();
     });
     drawGrid();
+    // Opened from an entry's "Edit in the table": jump to that row and put the cursor in it.
+    const focusRow = new URLSearchParams(location.search).get('row');
+    if (focusRow)
+      requestAnimationFrame(() => {
+        const tr = wrap.querySelector(`tr[data-row="${CSS.escape(focusRow)}"]`);
+        if (!tr) return;
+        tr.classList.add('row-focus');
+        tr.scrollIntoView({ block: 'center' });
+        tr.querySelector('.cell:not([readonly])')?.focus({ preventScroll: true });
+        setTimeout(() => tr.classList.remove('row-focus'), 2500);
+      });
   }
   // A whole table row or card opens the entry (its name is the real link for keyboards and screen readers).
   document.addEventListener('click', (e) => {
@@ -2617,7 +2806,8 @@
     const admin = S.site.admin;
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, e.title));
     const tools = el('div', { class: 'page-tools' });
-    if (admin || (cfg.public_edit && !e.pending)) tools.append(el('button', { class: 'btn', type: 'button', onclick: () => rowForm(sec, e) }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')));
+    // Rows are edited in the table itself (same columns, shared lists and names as everywhere else).
+    if (admin || (cfg.public_edit && !e.pending)) tools.append(el('a', { class: 'btn', href: secUrl(sec) + '?sheet=1&row=' + e.row.id }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in the table')));
     if (admin) {
       if (e.pending) tools.append(el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')));
       tools.append(
@@ -2636,7 +2826,7 @@
     const props = el('dl', { class: 'props' });
     const longs = [];
     for (const c of visibleCols(sec)) {
-      if (c.key === cfg.title) continue;
+      if (c.key === cfg.title || c.auto) continue;
       if (c.type === 'long') {
         if (e.row.data[c.key]) longs.push(c);
         continue;
@@ -2696,82 +2886,6 @@
   }
 
   // ---------- add / edit a row
-  function rowForm(sec, entry = null) {
-    const cfg = sec.config;
-    const admin = S.site.admin;
-    const dlg = el('dialog', { class: 'dlg dlg-wide' });
-    const err = el('div', { class: 'err', role: 'alert' });
-    const inputs = {};
-    const fields = [];
-    for (const c of cols(sec)) {
-      if (c.hidden && !admin && entry) continue; // a visitor editing never sees or changes admin-only columns
-      if (c.auto) continue; // filled in by the site
-      const value = entry ? entry.row.data[c.key] || '' : '';
-      const id = 'f-' + c.key;
-      let input;
-      if (c.type === 'long') input = el('textarea', { id, rows: 5 });
-      else {
-        const type = c.type === 'email' ? 'email' : c.type === 'date' ? 'date' : 'text';
-        input = el('input', { id, type, inputmode: c.type === 'url' ? 'url' : null });
-        if (c.type === 'tags' || c.type === 'link') {
-          attachPicker(input, c);
-        }
-      }
-      input.value = value;
-      inputs[c.key] = input;
-      const required = c.required || c.key === cfg.title;
-      if (required) input.required = true;
-      const hint =
-        c.hint ||
-        (c.type === 'tags' ? t('Several values: separate with commas.') : c.type === 'link' ? t('Names from {table}, separated with commas.', { table: sections().find((x) => x.id === c.link_to)?.name || '' }) : c.type === 'url' ? t('A web address starting with https://') : '');
-      fields.push(el('div', { class: 'field' }, el('label', { for: id }, c.label + (required ? ' *' : '') + (c.hidden ? ' (' + t('only admins can see this') + ')' : '')), input, hint ? el('small', {}, hint) : null));
-    }
-    // Honeypot: hidden from people, often filled in by bots.
-    const trap = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off', class: 'hp', 'aria-hidden': 'true' });
-    const submit = el('button', { class: 'btn primary', type: 'submit' }, entry ? t('Save') : t('Add'));
-    const form = el(
-      'form',
-      {
-        onsubmit: async (ev) => {
-          ev.preventDefault();
-          err.textContent = '';
-          submit.disabled = true;
-          const data = {};
-          for (const [k, inp] of Object.entries(inputs)) data[k] = inp.value;
-          try {
-            const editor_name = await editorName();
-            if (editor_name === undefined) throw new Error(t('Type your name to save the row.'));
-            const r = entry
-              ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value, editor_name } })
-              : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value, editor_name } });
-            dlg.close();
-            await reload();
-            if (r.pending) toast(t('Thank you! An admin will look at it soon.'));
-            else toast(entry ? t('Saved') : t('Added'));
-            const fresh = idx().entries.get(r.id);
-            if (fresh && !fresh.pending) navigate(fresh.url, { replace: !!entry });
-            else render();
-          } catch (ex) {
-            err.textContent = ex.message;
-            submit.disabled = false;
-          }
-        },
-      },
-      el('h3', {}, entry ? t('Edit "{name}"', { name: entry.title }) : (cfg.add_label || t('Add to {table}', { table: sec.name }))),
-      !admin && !entry && cfg.approval ? el('p', { class: 'settings-intro' }, t('New rows are checked by an admin before they show on the site.')) : null,
-      !admin ? el('p', { class: 'settings-intro' }, t('What you write here is public. Do not add anything about other people without their consent.')) : null,
-      fields,
-      trap,
-      err,
-      el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), submit)
-    );
-    dlg.append(el('div', { class: 'dlg-body' }, form));
-    dlg.addEventListener('close', () => dlg.remove());
-    document.body.append(dlg);
-    dlg.showModal();
-    Object.values(inputs)[0]?.focus();
-  }
-
   async function approveRow(e) {
     try {
       await api('rows/' + e.row.id + '/approve', { method: 'POST' });
@@ -2859,7 +2973,7 @@
 
   const COLUMN_TYPES = () => [
     { value: 'text', label: t('Short text') },
-    { value: 'long', label: t('Long text') },
+    { value: 'long', label: t('Long text (rich)') },
     { value: 'url', label: t('Web address') },
     { value: 'email', label: t('Email') },
     { value: 'tags', label: t('Tags (shared, comma-separated)') },
