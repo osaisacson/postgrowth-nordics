@@ -480,6 +480,28 @@ const DEFAULT_TABLE = (t) => ({
   groups: [],
 });
 
+// A calendar is a table with event columns, shown as a list of upcoming and past events.
+// Admins' events and events added by people in the network are listed separately.
+const CALENDAR_TABLE = (t) => ({
+  calendar: true,
+  columns: [
+    { key: 'title', label: t('Title'), type: 'text', required: true },
+    { key: 'date', label: t('Date'), type: 'date', time: true, required: true },
+    { key: 'end_date', label: t('End date'), type: 'date', time: true, hint: t('For events over several days') },
+    { key: 'image', label: t('Image'), type: 'image' },
+    { key: 'description', label: t('Description'), type: 'long' },
+    { key: 'link', label: t('Link'), type: 'url' },
+  ],
+  title: 'title',
+  public_add: true,
+  public_edit: true,
+  approval: false,
+  groups: [],
+  add_label: t('Add an event'),
+  admin_label: t('Events'),
+  network_label: t('From the network'),
+});
+
 async function contentRoutes({ parts, method, me, db, body, settings, t }) {
   if (parts[0] === 'sections') {
     if (parts[1] === 'reorder' && method === 'POST') {
@@ -489,9 +511,10 @@ async function contentRoutes({ parts, method, me, db, body, settings, t }) {
     if (!parts[1] && method === 'POST') {
       const name = String(body.name || '').trim().slice(0, 120);
       if (!name) return json({ error: t('Name is missing') }, 400);
-      const kind = body.kind === 'table' ? 'table' : 'pages';
+      const calendar = body.kind === 'calendar';
+      const kind = body.kind === 'table' || calendar ? 'table' : 'pages';
       const slug = await uniqueSlug(db, name);
-      const config = kind === 'table' ? { ...DEFAULT_TABLE(t), ...(body.config || {}) } : {};
+      const config = kind === 'table' ? cleanConfig({ ...(calendar ? CALENDAR_TABLE(t) : DEFAULT_TABLE(t)), ...(body.config || {}) }) : {};
       const max = await db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM sections').first();
       const r = await db.prepare('INSERT INTO sections (name, sort, kind, slug, config) VALUES (?, ?, ?, ?, ?)').bind(name, max.m + 1, kind, slug, JSON.stringify(config)).run();
       return json({ id: r.meta.last_row_id, slug });
@@ -689,7 +712,7 @@ export function guessType(name) {
 
 // ---------------------------------------------------------------- built-in tables
 
-const COLUMN_TYPES = ['text', 'long', 'url', 'email', 'tags', 'link', 'date'];
+const COLUMN_TYPES = ['text', 'long', 'url', 'email', 'tags', 'link', 'date', 'image'];
 
 // Only known keys and sane values are stored, so a table's settings can't grow without bound.
 function cleanConfig(c) {
@@ -717,11 +740,14 @@ function cleanConfig(c) {
       hint: String(col.hint || '').slice(0, 200),
       ...(col.display === 'text' || col.display === 'badges' ? { display: col.display } : {}),
       ...(col.type === 'tags' && col.map_label ? { map_label: String(col.map_label).slice(0, 40) } : {}),
+      ...(col.type === 'date' && col.time ? { time: true } : {}),
       ...(parseInt(col.width, 10) > 0 ? { width: Math.max(60, Math.min(800, parseInt(col.width, 10))) } : {}),
-      ...(key === EDITED_BY ? { auto: true, type: 'text', required: false } : {}),
+      ...(key === EDITED_BY || (c.calendar && key === SOURCE) ? { auto: true, type: 'text', required: false } : {}),
     };
   });
   // Every table has a read-only "Edited by" column, filled in by the site with the name of whoever saved the row last.
+  // Calendars: "Listed under" says whether an admin or someone in the network added the event.
+  if (c.calendar && !columns.some((x) => x.key === SOURCE)) columns.push({ key: SOURCE, label: 'Listed under', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
   if (!columns.some((x) => x.key === EDITED_BY)) columns.push({ key: EDITED_BY, label: 'Edited by', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
   const keys = columns.map((x) => x.key);
   // Columns hidden in the list view, per group button ('' = alphabetical). The sheet always shows all.
@@ -741,10 +767,12 @@ function cleanConfig(c) {
     search_placeholder: String(c.search_placeholder || '').slice(0, 80),
     layout: c.layout === 'list' ? 'list' : 'table',
     views,
+    ...(c.calendar ? { calendar: true, admin_label: String(c.admin_label || 'Events').slice(0, 60), network_label: String(c.network_label || 'From the network').slice(0, 60) } : {}),
   };
 }
 
 const EDITED_BY = 'edited_by';
+const SOURCE = 'source';
 // The name shown for an admin: the name they gave, or the first part of their email.
 async function adminName(db, email) {
   if (!email) return null;
@@ -753,6 +781,9 @@ async function adminName(db, email) {
 }
 // A visitor's name, typed when saving. Required for every change, so the table shows who changed what.
 const visitorName = (s) => String(s || '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+// In a calendar, events added by admins can only be changed by admins.
+const adminEvent = (sec, row) => !!(sec.config.calendar && safeJson(row.data)[SOURCE] !== 'network');
 
 const rowSnapshot = (r) => (r ? JSON.stringify({ data: safeJson(r.data), status: r.status }) : null);
 
@@ -858,6 +889,7 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
     if (!row) return json({ error: t('The row does not exist.') }, 404);
     sec = await loadTable(db, row.section_id);
     if (!sec || !sec.config.public_edit) return json({ error: t('Editing rows is turned off for this table.') }, 403);
+    if (adminEvent(sec, row)) return json({ error: t('Only admins can change this event.') }, 403);
     const blockedDel = await checkPublicWrite(db, visitor, limits, t);
     if (blockedDel) return json({ error: blockedDel }, 429);
     await countPublicWrite(db, visitor);
@@ -872,6 +904,7 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
     if (!row) return json({ error: t('The row does not exist.') }, 404);
     sec = await loadTable(db, row.section_id);
     if (!sec || !sec.config.public_edit) return json({ error: t('Editing rows is turned off for this table.') }, 403);
+    if (adminEvent(sec, row)) return json({ error: t('Only admins can change this event.') }, 403);
   } else return json({ error: 'Not found' }, 404);
 
   const blocked = await checkPublicWrite(db, visitor, limits, t);
@@ -882,6 +915,7 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
   const clean = cleanRow(sec.config, input, limits, t, row ? safeJson(row.data) : null);
   if (clean.error) return json({ error: clean.error }, 400);
   clean.data[EDITED_BY] = editor;
+  if (sec.config.calendar) clean.data[SOURCE] = 'network';
   if (!row && (await tableFull(db, sec.id, limits))) return json({ error: t('The table is full ({n} rows). Ask an admin.', { n: limits.rows_per_table }) }, 400);
 
   await countPublicWrite(db, visitor);
@@ -912,6 +946,7 @@ async function tableRoutes({ url, parts, method, me, db, body, settings, t }) {
       const clean = cleanRow(sec.config, body.data, limits, t);
       if (clean.error) return json({ error: clean.error }, 400);
       clean.data[EDITED_BY] = await adminName(db, me);
+      if (sec.config.calendar) clean.data[SOURCE] = 'admins';
       if (await tableFull(db, sec.id, limits)) return json({ error: t('The table is full ({n} rows). Ask an admin.', { n: limits.rows_per_table }) }, 400);
       const r = await db.prepare("INSERT INTO table_rows (section_id, data, status) VALUES (?, ?, 'live')").bind(sec.id, JSON.stringify(clean.data)).run();
       await (await logChange(db, { section_id: sec.id, row_id: r.meta.last_row_id, action: 'add', after: JSON.stringify({ data: clean.data, status: 'live' }), admin: me })).run();

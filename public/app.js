@@ -1852,6 +1852,7 @@
   const sheetState = {}; // section id -> { query, sort, desc }
 
   // One cell value as DOM: links, tags as pills, links to other rows.
+  const imageSrc = (v) => (/^https:\/\//i.test(v) ? v : v && hasFile(v) ? fileUrl(v) : null);
   function valueNode(e, col, { pills = false, max = 0 } = {}) {
     const v = e.row.data[col.key] || '';
     if (!v) return null;
@@ -1879,6 +1880,12 @@
       return el('span', {}, items.map((n, i) => [i ? ', ' : '', n]));
     }
     if (col.type === 'long') return el('div', { class: 'long-text', html: richHtml(v) });
+    if (col.type === 'date') return el('span', {}, formatWhen(v));
+    if (col.type === 'image') {
+      const src = imageSrc(v);
+      return src ? el('img', { class: 'cell-img', src, alt: '', loading: 'lazy' }) : null;
+    }
+    if (col.auto && col.key === 'source') return el('span', {}, sourceLabel(e.sec, v));
     return el('span', {}, v);
   }
 
@@ -1903,9 +1910,11 @@
   // ---------- rich text in "Long text (rich)" columns
   // Stored as a small, safe subset of Markdown: **bold**, *italic*, [links](https://...), lists and paragraphs.
   // Anyone can write in tables, so this never lets raw HTML through.
-  function richHtml(md) {
+  // [[Internal links]] work as on pages (to pages, table rows and files); the editor keeps them as typed.
+  function richHtml(md, { editing = false } = {}) {
     const e = (x) => esc(x);
-    const inline = (txt) => {
+    const inline = (txt) => txt.split(/(\[\[[^\]\n]+\]\])/).map((part, i) => (i % 2 ? (editing ? e(part) : renderWikilink(part.slice(2, -2), false)) : plain(part))).join('');
+    const plain = (txt) => {
       let h = e(txt);
       h = h.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, label, url) => `<a href="${url}" target="_blank" rel="noopener nofollow" class="external">${label}</a>`);
       h = h.replace(/(^|[\s(])((?:https?:\/\/)[^\s<)]+)/g, (m, pre, url) => `${pre}<a href="${url}" target="_blank" rel="noopener nofollow" class="external">${url.replace(/^https?:\/\/(www\.)?/, '')}</a>`);
@@ -1960,7 +1969,7 @@
     const outside = (ev) => { if (pop && !pop.contains(ev.target) && ev.target !== textarea) close(); };
     const open = () => {
       if (pop || quiet || textarea.readOnly) return;
-      const area = el('div', { class: 'rich-area markdown', contenteditable: 'true', html: richHtml(textarea.value), role: 'textbox', 'aria-multiline': 'true', 'aria-label': textarea.getAttribute('aria-label') });
+      const area = el('div', { class: 'rich-area markdown', contenteditable: 'true', html: richHtml(textarea.value, { editing: true }), role: 'textbox', 'aria-multiline': 'true', 'aria-label': textarea.getAttribute('aria-label') });
       const sync = () => { textarea.value = htmlToMd(area); };
       const cmd = (name, arg) => (ev) => { ev.preventDefault(); area.focus(); document.execCommand(name, false, arg); sync(); };
       const linkBtn = async (ev) => {
@@ -2218,6 +2227,7 @@
 
   function renderTable(inner, sec) {
     if (isSheet()) return renderSheet(inner, sec);
+    if (sec.config.calendar) return renderCalendar(inner, sec);
     const cfg = sec.config;
     const admin = S.site.admin;
     const st = (tableState[sec.id] ||= { query: '', group: 0 });
@@ -2358,6 +2368,67 @@
     draw();
   }
 
+  // ---------- calendars: a list of upcoming and past events
+  function renderCalendar(inner, sec) {
+    const cfg = sec.config;
+    const admin = S.site.admin;
+    tableHead(inner, sec, false);
+    const dateCol = cols(sec).find((c) => c.type === 'date');
+    const endCol = cols(sec).filter((c) => c.type === 'date')[1];
+    const imgCol = cols(sec).find((c) => c.type === 'image');
+    const longCol = cols(sec).find((c) => c.type === 'long');
+    const urlCol = cols(sec).find((c) => c.type === 'url');
+    const all = (idx().bySec.get(sec.id) || []).filter((e) => !e.pending || admin);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const when = (e) => parseWhen(dateCol && e.row.data[dateCol.key]);
+    const until = (e) => parseWhen(endCol && e.row.data[endCol.key]) || when(e);
+    const isPast = (e) => { const u = until(e); return u ? u.date < today : false; };
+    const sortKey = (e) => (when(e) ? when(e).date.getTime() : Infinity);
+
+    const card = (e) => {
+      const w = when(e);
+      const end = endCol && parseWhen(e.row.data[endCol.key]);
+      const sameDay = end && w && end.date.toDateString() === w.date.toDateString();
+      let range = '';
+      if (w) {
+        const day = (d) => d.toLocaleDateString(LOCALE(), { weekday: 'short', day: 'numeric', month: 'short' });
+        range = day(w.date) + (w.time ? ', ' + w.time : '');
+        if (end && sameDay && end.time) range += '–' + end.time;
+        else if (end && !sameDay) range += ' – ' + day(end.date) + (end.time ? ', ' + end.time : '');
+        if (w.date.getFullYear() !== today.getFullYear()) range += ' ' + w.date.getFullYear();
+      }
+      const img = imgCol && imageSrc(e.row.data[imgCol.key]);
+      const url = urlCol && safeUrl(String(e.row.data[urlCol.key] || '').split(/[\s,]+/)[0]);
+      return el(
+        'li',
+        { class: 'event' + (isPast(e) ? ' past' : ''), 'data-href': e.url },
+        el('div', { class: 'event-date', 'aria-hidden': 'true' },
+          w ? [el('span', { class: 'ev-month' }, w.date.toLocaleDateString(LOCALE(), { month: 'short' }).replace('.', '')), el('span', { class: 'ev-day' }, String(w.date.getDate())), el('span', { class: 'ev-wd' }, w.date.toLocaleDateString(LOCALE(), { weekday: 'short' }).replace('.', ''))] : el('span', { class: 'ev-day' }, '?')),
+        el('div', { class: 'event-body' },
+          el('a', { class: 'event-title', href: e.url }, e.title),
+          range ? el('div', { class: 'event-when' }, range) : null,
+          longCol && e.row.data[longCol.key] ? el('div', { class: 'event-desc long-text', html: richHtml(e.row.data[longCol.key]) }) : null,
+          url ? el('a', { class: 'event-link external', href: url, target: '_blank', rel: 'noopener' }, t('More information')) : null),
+        img ? el('img', { class: 'event-img', src: img, alt: '', loading: 'lazy' }) : null
+      );
+    };
+    const block = (title, list, note) => {
+      const up = list.filter((e) => !isPast(e)).sort((a, b) => sortKey(a) - sortKey(b));
+      const past = list.filter(isPast).sort((a, b) => sortKey(b) - sortKey(a));
+      const box = el('section', { class: 'cal-block' }, el('h2', { class: 'group-title' }, title));
+      if (note) box.append(el('p', { class: 'cal-note' }, note));
+      box.append(up.length ? el('ul', { class: 'events' }, up.map(card)) : el('p', { class: 'muted' }, t('No upcoming events.')));
+      if (past.length) box.append(el('details', { class: 'cal-past' }, el('summary', {}, t('Past events ({n})', { n: past.length })), el('ul', { class: 'events' }, past.map(card))));
+      return box;
+    };
+    inner.append(
+      block(cfg.admin_label || t('Events'), all.filter((e) => e.row.data.source !== 'network')),
+      block(cfg.network_label || t('From the network'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Events added by people in the network.'), ' ', el('a', { href: secUrl(sec) + '?sheet=1' }, t('Add yours'))] : null)
+    );
+    if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
+  }
+
   function setHidden(sec, g, key, hide) {
     const cur = hiddenIn(sec, g);
     if (hide) cur.add(key);
@@ -2451,6 +2522,7 @@
             },
           ]
         : []),
+      ...(c.type === 'date' ? [{ text: t('Include time'), check: !!c.time, run: () => edit((col) => (col.time = !c.time)) }] : []),
       { text: t('Required'), check: !!c.required, run: () => edit((col) => (col.required = !c.required)) },
       { text: t('Private (only admins can see it)'), check: !!c.hidden, run: () => edit((col) => (col.hidden = !c.hidden)) },
       '-',
@@ -2534,11 +2606,42 @@
         input.addEventListener('input', grow);
         input.addEventListener('blur', () => (input.style.height = ''));
         if (editable) richEditor(input);
+      } else if (c.type === 'date' && c.time) {
+        // Date with an optional time: stored as "2026-12-10" or "2026-12-10 18:00".
+        const [d, tm] = String(value || '').split(' ');
+        input = el('input', { class: 'cell cell-date', type: 'date', value: d || '' });
+        const time = el('input', { class: 'cell-time', type: 'time', value: tm || '', 'aria-label': t('Time (optional)'), title: t('Time (optional)') });
+        if (!editable) time.readOnly = true;
+        input._value = () => (input.value ? input.value + (time.value ? ' ' + time.value : '') : '');
+        input.dataset.key = c.key;
+        input.setAttribute('aria-label', c.label);
+        if (!editable) input.readOnly = true;
+        return el('span', { class: 'cell-pair' }, input, time);
       } else {
-        input = el('input', { class: 'cell', type: c.type === 'date' ? 'date' : 'text', inputmode: c.type === 'url' ? 'url' : c.type === 'email' ? 'email' : null });
+        input = el('input', { class: 'cell', type: c.type === 'date' ? 'date' : 'text', inputmode: c.type === 'url' || c.type === 'image' ? 'url' : c.type === 'email' ? 'email' : null });
         if ((c.type === 'tags' || c.type === 'link') && editable) attachPicker(input, c);
+        if (c.type === 'image' && editable) {
+          input.placeholder = admin ? t('Image link, or upload') : t('Image link (https://…)');
+          input.value = value || '';
+          input.dataset.key = c.key;
+          input.setAttribute('aria-label', c.label);
+          if (!admin) return input;
+          const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
+          file.addEventListener('change', async () => {
+            if (!file.files[0]) return;
+            say(t('Uploading…'));
+            try {
+              input.value = await uploadFile(file.files[0]);
+              say('');
+              input.focus();
+            } catch (ex) {
+              say(ex.message, true);
+            }
+          });
+          return el('span', { class: 'cell-pair' }, input, file, el('button', { type: 'button', class: 'cell-btn', title: t('Upload an image'), 'aria-label': t('Upload an image'), onclick: () => file.click() }, svg(ICON.plus, 'width="12" height="12"')));
+        }
       }
-      input.value = value || '';
+      input.value = c.auto && c.key === 'source' ? sourceLabel(sec, value) : value || '';
       input.dataset.key = c.key;
       input.setAttribute('aria-label', c.label);
       if (placeholder) input.placeholder = placeholder;
@@ -2549,14 +2652,14 @@
     // Save one row when the cursor leaves it.
     const watchRow = (tr, entry) => {
       const inputs = () => [...tr.querySelectorAll('.cell')];
-      const snapshot = () => JSON.stringify(inputs().map((i) => i.value));
+      const snapshot = () => JSON.stringify(inputs().map(cellVal));
       let saved = snapshot();
       let busy = false;
       tr.addEventListener('focusout', async (ev) => {
         if (ev.relatedTarget && tr.contains(ev.relatedTarget)) return;
         if (busy || snapshot() === saved) return;
         const data = {};
-        for (const i of inputs()) if (!i.readOnly) data[i.dataset.key] = i.value;
+        for (const i of inputs()) if (!i.readOnly) data[i.dataset.key] = cellVal(i);
         if (!entry && !Object.values(data).some((v) => v.trim())) return;
         const editor_name = await editorName();
         if (editor_name === undefined) {
@@ -2734,14 +2837,15 @@
         );
       const body = el('tbody');
       shown.forEach((e, n) => {
-        const tr = el('tr', { 'data-row': e.row.id, class: e.pending ? 'row-pending' : '' });
+        const locked = !admin && cfg.calendar && e.row.data.source !== 'network'; // admins' events
+        const tr = el('tr', { 'data-row': e.row.id, class: (e.pending ? 'row-pending' : '') + (locked ? ' row-locked' : ''), title: locked ? t('Only admins can change this event.') : null });
         tr.append(el('td', { class: 'rownum' }, el('a', { href: e.url, title: t('Open "{name}"', { name: e.title }) }, String(n + 1))));
         for (const c of gridCols) {
           const privateCell = c.hidden && !admin;
-          tr.append(el('td', { style: c.width ? { width: c.width + 'px', maxWidth: c.width + 'px' } : null }, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending && !c.auto, privateCell ? t('private') : '')));
+          tr.append(el('td', { style: c.width ? { width: c.width + 'px', maxWidth: c.width + 'px' } : null }, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending && !c.auto && !locked, privateCell ? t('private') : '')));
         }
-        if (canEdit || admin) tr.append(rowTail(e));
-        if (canEdit && !e.pending) watchRow(tr, e);
+        if (canEdit || admin) tr.append(locked ? el('td', { class: 'row-tail' }) : rowTail(e));
+        if (canEdit && !e.pending && !locked) watchRow(tr, e);
         body.append(tr);
       });
       if (canAdd && !q) body.append(newRow());
@@ -2827,6 +2931,11 @@
     const longs = [];
     for (const c of visibleCols(sec)) {
       if (c.key === cfg.title || c.auto) continue;
+      if (c.type === 'image') {
+        const src = imageSrc(e.row.data[c.key] || '');
+        if (src) inner.append(el('img', { class: 'entry-img', src, alt: '' }));
+        continue;
+      }
       if (c.type === 'long') {
         if (e.row.data[c.key]) longs.push(c);
         continue;
@@ -2858,6 +2967,20 @@
     if (graphData(e.id, 'local').nodes.length > 1) right.append(renderGraphCard(e.id));
   }
 
+  const cellVal = (i) => (i._value ? i._value() : i.value);
+  // "admins"/"network" in a calendar's "Listed under" column, shown with the calendar's own names.
+  const sourceLabel = (sec, v) => (v === 'network' ? sec.config.network_label || t('From the network') : v ? sec.config.admin_label || t('Events') : '');
+  // Dates may carry a time: "2026-12-10 18:00".
+  const parseWhen = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/.exec(String(v || '').trim());
+    return m ? { date: new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)), time: m[4] ? `${m[4]}:${m[5]}` : '' } : null;
+  };
+  const LOCALE = () => (S.site.lang === 'sv' ? 'sv-SE' : 'en-GB');
+  function formatWhen(v) {
+    const w = parseWhen(v);
+    if (!w) return v;
+    return w.date.toLocaleDateString(LOCALE(), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) + (w.time ? ', ' + w.time : '');
+  }
   function formatDate(v) {
     const d = new Date(String(v).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z'));
     return isNaN(d) ? v : d.toLocaleDateString(S.site.lang === 'sv' ? 'sv-SE' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -2915,18 +3038,19 @@
   async function newSectionFlow() {
     const kind = await dialog({
       title: t('New section'),
-      text: t('A text section holds pages that admins write. A table is a list everyone can see and add to, like members, a library or events, with a sheet for editing.'),
-      select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table') }], value: 'pages' },
+      text: t('A text section holds pages that admins write. A table is a list everyone can see and add to, like members or a library, with a sheet for editing. A calendar lists upcoming and past events: admins add events, and people in the network can add theirs too.'),
+      select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table') }, { value: 'calendar', label: t('Calendar') }], value: 'pages' },
       confirm: t('Next'),
     });
     if (!kind) return;
-    const name = await dialog({ title: kind === 'table' ? t('Name of the table') : t('Section name'), input: { placeholder: kind === 'table' ? t('e.g. Members') : '' }, confirm: t('Create') });
+    const name = await dialog({ title: kind === 'table' ? t('Name of the table') : kind === 'calendar' ? t('Name of the calendar') : t('Section name'), input: { placeholder: kind === 'table' ? t('e.g. Members') : kind === 'calendar' ? t('e.g. Events') : '' }, confirm: t('Create') });
     if (!name) return;
     const r = await api('sections', { method: 'POST', body: { name, kind } });
     S.openSections.add(r.id);
     saveOpen();
     await reload();
     if (kind === 'table') navigate('/' + r.slug + '?sheet');
+    else if (kind === 'calendar') navigate('/' + r.slug);
     else render();
   }
 
@@ -2934,7 +3058,19 @@
     const all = sections();
     showMenu(anchor, [
       { text: t('Table settings…'), run: () => tableSettings(sec) },
-      { text: t('Show as a plain list'), check: sec.config.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
+      ...(sec.config.calendar
+        ? [
+            {
+              text: t('Names of the two lists…'),
+              run: async () => {
+                const a = await dialog({ title: t('Events added by admins'), input: { value: sec.config.admin_label || t('Events') }, confirm: t('Next') });
+                if (!a) return;
+                const b = await dialog({ title: t('Events added by the network'), input: { value: sec.config.network_label || t('From the network') }, confirm: t('Save') });
+                if (b) await saveConfig(sec, (x) => ((x.admin_label = a), (x.network_label = b)));
+              },
+            },
+          ]
+        : [{ text: t('Show as a plain list'), check: sec.config.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) }]),
       {
         text: t('Search box text…'),
         run: async () => {
@@ -2979,6 +3115,7 @@
     { value: 'tags', label: t('Tags (shared, comma-separated)') },
     { value: 'link', label: t('Link to another table') },
     { value: 'date', label: t('Date') },
+    { value: 'image', label: t('Image') },
   ];
 
   function tableSettings(sec) {
