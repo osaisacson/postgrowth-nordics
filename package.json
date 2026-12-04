@@ -1,7 +1,7 @@
 {
   "name": "site-template",
   "version": "1.0.0",
-  "description": "Editable website with built-in tables on Cloudflare free plan",
+  "description": "A small website with pages, Google Sheet tables, a calendar and a map, on Cloudflare's free plan",
   "scripts": {
     "dev": "wrangler pages dev --port 8788",
     "deploy": "npm run build:editor && npm run version && wrangler pages deploy",

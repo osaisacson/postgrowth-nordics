@@ -175,13 +175,12 @@
       const base = slugText(title);
       let slug = base;
       for (let n = 2; list.some((e) => e.slug === slug); n++) slug = base + '-' + n;
-      const e = { id: 'r' + r.id, row: r, sec, title, slug, url: secUrl(sec) + '/' + slug, pending: r.status === 'pending' };
+      const e = { id: 'r' + r.id, row: r, sec, title, slug, url: secUrl(sec) + '/' + slug };
       list.push(e);
       entries.set(r.id, e);
-      if (!e.pending && !byTitle.has(norm(title))) byTitle.set(norm(title), e);
+      if (!byTitle.has(norm(title))) byTitle.set(norm(title), e);
     }
     for (const e of entries.values()) {
-      if (e.pending) continue;
       for (const col of e.sec.config.columns || []) {
         const v = e.row.data[col.key];
         if (!v) continue;
@@ -195,7 +194,7 @@
           }
         if (col.type === 'link')
           for (const val of splitList(v)) {
-            const target = (bySec.get(col.link_to) || []).find((x) => !x.pending && norm(x.title) === norm(val));
+            const target = (bySec.get(col.link_to) || []).find((x) => norm(x.title) === norm(val));
             if (target && target !== e) links.push([e.id, target.id]);
           }
       }
@@ -203,73 +202,6 @@
     IDX = { entries, bySec, byTitle, tags, links };
     IDX_FOR = S.site;
     return IDX;
-  }
-  // Shared option lists (like the old "Lists" sheet): one list per tag column name, e.g. Topics or Country.
-  // A list holds the values an admin added on the Lists page, plus every value already in use.
-  function sharedLists() {
-    let saved = {};
-    try { saved = JSON.parse((S.site.settings && S.site.settings.lists) || '{}') || {}; } catch {}
-    const out = {};
-    for (const sec of tables()) for (const c of sec.config.columns || []) if (c.type === 'tags') out[slugText(c.label)] ||= { label: c.label, saved: [], used: [] };
-    for (const [hub, vals] of Object.entries(saved)) if (out[hub]) out[hub].saved = vals.slice();
-    for (const tg of idx().tags.values()) if (out[tg.hub]) out[tg.hub].used.push(tg.value);
-    for (const l of Object.values(out)) {
-      const seen = new Set();
-      l.values = [...l.saved, ...l.used].filter((v) => !seen.has(norm(v)) && seen.add(norm(v))).sort((a, b) => a.localeCompare(b, S.site.lang));
-    }
-    return out;
-  }
-  function colOptions(c) {
-    if (c.type === 'link') return (idx().bySec.get(c.link_to) || []).filter((x) => !x.pending).map((x) => x.title).sort((a, b) => a.localeCompare(b, S.site.lang));
-    if (c.type === 'tags') return (sharedLists()[slugText(c.label)] || { values: [] }).values;
-    return [];
-  }
-  // A drop-down under a tag or link field: pick an existing value or keep typing a new one.
-  // Several values are separated by commas; the list suggests for the part after the last comma.
-  function attachPicker(input, c) {
-    let menu = null, items = [], at = -1;
-    const parts = () => input.value.split(',');
-    const current = () => parts().pop().trim();
-    const close = () => { menu?.remove(); menu = null; at = -1; };
-    const choose = (v) => {
-      const p = parts(); p.pop();
-      input.value = [...p.map((x) => x.trim()).filter(Boolean), v].join(', ') + ', ';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      open();
-    };
-    const open = () => {
-      const q = norm(current());
-      const chosen = new Set(parts().slice(0, -1).map((x) => norm(x.trim())));
-      const all = colOptions(c).filter((o) => !chosen.has(norm(o)));
-      items = all.filter((o) => !q || norm(o).includes(q)).slice(0, 60);
-      close();
-      const typed = current();
-      const isNew = typed && !colOptions(c).some((o) => norm(o) === norm(typed));
-      if (!items.length && !isNew) return;
-      menu = el('ul', { class: 'picker', role: 'listbox' });
-      items.forEach((o, i) => menu.append(el('li', { role: 'option', onmousedown: (e) => { e.preventDefault(); choose(o); } }, o)));
-      if (isNew && c.type === 'tags') menu.append(el('li', { class: 'picker-new', onmousedown: (e) => { e.preventDefault(); choose(typed); } }, t('Add new: {value}', { value: typed })));
-      const r = input.getBoundingClientRect();
-      Object.assign(menu.style, { left: r.left + 'px', top: r.bottom + 2 + 'px', minWidth: Math.max(r.width, 180) + 'px' });
-      document.body.append(menu);
-    };
-    const mark = () => menu && [...menu.children].forEach((li, i) => li.classList.toggle('on', i === at));
-    input.setAttribute('autocomplete', 'off');
-    input.addEventListener('focus', () => { if (input.readOnly) return; open(); window.addEventListener('scroll', close, true); });
-    input.addEventListener('input', (e) => { if (e.isTrusted) open(); });
-    input.addEventListener('blur', () => {
-      close();
-      window.removeEventListener('scroll', close, true);
-      input.value = input.value.replace(/[,\s]+$/, '');
-    });
-    input.addEventListener('keydown', (e) => {
-      if (!menu) return;
-      const n = menu.children.length;
-      if (e.key === 'ArrowDown') { at = (at + 1) % n; mark(); e.preventDefault(); }
-      else if (e.key === 'ArrowUp') { at = (at - 1 + n) % n; mark(); e.preventDefault(); }
-      else if (e.key === 'Escape') { close(); e.stopPropagation(); }
-      else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); e.stopPropagation(); menu.children[at].dispatchEvent(new MouseEvent('mousedown')); }
-    });
   }
   const entryByName = (name) => idx().byTitle.get(norm(name)) || null;
   const entryById = (id) => (String(id).startsWith('r') ? idx().entries.get(parseInt(String(id).slice(1), 10)) : null);
@@ -442,10 +374,8 @@
   function currentRoute() {
     const path = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
     if (path === 'admin') return { admin: true };
-    if (path === 'admin/reset') return { reset: true };
     if (!path) return { page: home() };
     if (path === 'map') return { map: true };
-    if (path === 'lists' && S.site.admin) return { lists: true };
     const pg = pages().find((p) => p.slug === path) || pages().find((p) => p.slug.toLowerCase() === path.toLowerCase());
     if (pg) return { page: pg };
     const [a, b, c] = path.split('/');
@@ -517,16 +447,15 @@
     closeMenus();
     if (!S.site) return;
     const route = currentRoute();
-    if (route.reset) return renderReset();
     if (route.admin) {
       if (S.site.admin) return navigate('/', { replace: true });
       return renderLogin();
     }
     const page = route.page;
-    const heading = route.eventNew ? t('New event') : route.eventEdit ? route.eventEdit.title : route.map ? t('Full map') : route.lists ? t('Shared lists') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
+    const heading = route.eventNew ? t('New event') : route.eventEdit ? route.eventEdit.title : route.map ? t('Full map') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
     document.title = heading ? `${heading} - ${S.site.title}` : S.site.title;
     const editing = page && S.editing === page.id && S.site.admin;
-    const wide = !!(route.table || route.hub || route.map || route.lists);
+    const wide = !!(route.table || route.hub || route.map);
 
     const layout = el('div', { class: 'layout' + (editing ? ' editing' : '') + (wide ? ' wide' : '') });
     const topbar = el(
@@ -547,8 +476,6 @@
       renderEventEditor(inner, route.eventNew || route.eventEdit.sec, route.eventEdit || null);
     } else if (route.map) {
       renderMap(inner);
-    } else if (route.lists) {
-      renderLists(inner);
     } else if (route.table) {
       renderTable(inner, route.table);
     } else if (route.entry) {
@@ -661,8 +588,7 @@
       }
       const sec = it.sec;
       const active = (route.table && route.table.id === sec.id) || (route.entry && route.entry.sec.id === sec.id);
-      const pending = admin ? (idx().bySec.get(sec.id) || []).filter((e) => e.pending).length : 0;
-      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : ''), href: secUrl(sec) }, sec.name, pending ? el('span', { class: 'count', title: t('Waiting for approval') }, pending) : null));
+      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : ''), href: secUrl(sec) }, sec.name));
       if (admin) row.append(el('div', { class: 'row-actions' }, iconBtn('dots', t('More options'), (e) => tableMenu(e.currentTarget, sec))));
       return dragRow(row, it, parentId);
     };
@@ -722,32 +648,6 @@
     return left;
   }
 
-  function inlineInput(container, placeholder, onSubmit, initial = '') {
-    container.querySelector('.inline-input')?.remove();
-    const input = el('input', { class: 'inline-input', placeholder, value: initial });
-    let busy = false;
-    const done = async (commit) => {
-      if (busy) return;
-      const v = input.value.trim();
-      if (!commit || !v) return input.remove();
-      busy = true;
-      try {
-        await onSubmit(v);
-      } catch (err) {
-        toast(err.message, true);
-        busy = false;
-        input.focus();
-      }
-    };
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') done(true);
-      if (e.key === 'Escape') done(false);
-    });
-    input.addEventListener('blur', () => setTimeout(() => !busy && done(!!input.value.trim()), 100));
-    container.append(input);
-    input.focus();
-    input.select();
-  }
 
   // ---------- page view
   function renderPage(inner, right, page) {
@@ -882,11 +782,11 @@
       links.push(...keep);
       ids = new Set();
       if (first) for (const p of pages()) ids.add('p' + p.id);
-      for (const e of I.entries.values()) if (!e.pending && lens.secs.has(e.sec.id)) ids.add(e.id);
+      for (const e of I.entries.values()) if (lens.secs.has(e.sec.id)) ids.add(e.id);
       for (const l of keep) ids.add(l.source), ids.add(l.target);
       for (const id of [...ids]) if (id.startsWith('tag:') && !id.startsWith('tag:' + lens.hub + '/')) ids.delete(id);
     } else {
-      ids = new Set([...pages().map((p) => 'p' + p.id), ...ghosts.keys(), ...[...I.entries.values()].filter((e) => !e.pending).map((e) => e.id), ...I.tags.keys()]);
+      ids = new Set([...pages().map((p) => 'p' + p.id), ...ghosts.keys(), ...[...I.entries.values()].map((e) => e.id), ...I.tags.keys()]);
     }
     return {
       nodes: [...ids].map((id) => {
@@ -926,60 +826,6 @@
       graph = new PGSGraph(canvas, { ...d, radial: S.graphMode === 'local' && page && page === home(), onClick: openNode });
     });
     return card;
-  }
-  function openGraphModal(page) {
-    const card = el('div', { class: 'graph-card' });
-    const canvas = el('canvas');
-    let graph;
-    let mode = 'global';
-    const lenses = mapLenses();
-    let lens = lenses.length > 1 ? lenses[0] : null;
-    const redraw = () => {
-      const d = graphData(page, mode, mode === 'global' ? lens : null);
-      graph.setData(d.nodes, d.links, d.current);
-    };
-    const lensBar =
-      lenses.length > 1
-        ? el(
-            'div',
-            { class: 'segmented map-lens', role: 'group' },
-            lenses.map((l) =>
-              el('button', { type: 'button', 'aria-pressed': String(l === lens), onclick: (e) => {
-                lens = l;
-                mode = 'global';
-                toggle.classList.add('on');
-                lensBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
-                redraw();
-              } }, l.label)
-            )
-          )
-        : null;
-    const toggle = iconBtn('global', t('Show local graph'), () => {
-      mode = mode === 'local' ? 'global' : 'local';
-      toggle.classList.toggle('on', mode === 'global');
-      if (lensBar) lensBar.hidden = mode !== 'global';
-      redraw();
-    }, 'on');
-    const close = () => {
-      modal.remove();
-      document.removeEventListener('keydown', onKey);
-    };
-    const onKey = (e) => e.key === 'Escape' && close();
-    card.append(el('div', { class: 'graph-tools' }, toggle, iconBtn('close', t('Close'), close)), lensBar, canvas);
-    const modal = el('div', { class: 'graph-modal', onclick: (e) => e.target === modal && close() }, card);
-    document.body.append(modal);
-    document.addEventListener('keydown', onKey);
-    requestAnimationFrame(() => {
-      const d = graphData(page, mode, lens);
-      graph = new PGSGraph(canvas, {
-        ...d,
-        labelZoom: 0.4,
-        onClick: (n) => {
-          close();
-          openNode(n);
-        },
-      });
-    });
   }
 
   // ---------------------------------------------------------------- menus & dialogs
@@ -1071,66 +917,10 @@
   }
   const confirmDlg = (title, text, confirm, danger) => dialog({ title, text, confirm, danger });
 
-  // Visitors give their name before their first change; it is remembered on this device and saved in the
-  // table's "Edited by" column. Admins are named by their account. Returns null if the visitor cancels.
-  const NAME_KEY = 'pgs:editor-name';
-  const savedName = () => { try { return localStorage.getItem(NAME_KEY) || ''; } catch { return ''; } };
-  const keepName = (v) => { try { v ? localStorage.setItem(NAME_KEY, v) : localStorage.removeItem(NAME_KEY); } catch {} };
-  let askingName = null;
-  async function editorName() {
-    if (S.site.admin) return null;
-    if (savedName().trim().length >= 2) return savedName().trim();
-    askingName ||= dialog({ title: t('Your name'), text: t('Changes here are open to everyone, so we show who made each one. Your name is saved with the row in the "Edited by" column.'), input: { placeholder: t('Your name') }, confirm: t('Save') }).finally(() => (askingName = null));
-    const v = await askingName;
-    if (!v || v.trim().length < 2) return undefined;
-    keepName(v.trim());
-    return v.trim();
-  }
-  // Cloudflare Turnstile: a quick human check before a visitor adds something new. It usually passes on its
-  // own; if Cloudflare is unsure it shows a box to tick. Off when no site key is saved in Settings.
-  let turnstileLoading = null;
-  async function humanToken() {
-    const key = S.site.settings && S.site.settings.turnstile_site_key;
-    if (!key || S.site.admin) return null;
-    turnstileLoading ||= new Promise((ok, fail) => {
-      const sc = el('script', { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', async: true });
-      sc.onload = ok;
-      sc.onerror = () => { turnstileLoading = null; fail(new Error(t('The human check could not load. Check your connection and try again.'))); };
-      document.head.append(sc);
-    });
-    await turnstileLoading;
-    return new Promise((resolve, reject) => {
-      const holder = el('div', {});
-      const box = el('div', { class: 'human-check', role: 'dialog', 'aria-label': t('Human check') }, el('p', {}, t('Checking that you are human…')), holder);
-      document.body.append(box);
-      const done = (fn) => (v) => { setTimeout(() => box.remove(), 50); fn(v); };
-      window.turnstile.render(holder, {
-        sitekey: key,
-        appearance: 'interaction-only',
-        language: S.site.lang === 'sv' ? 'sv' : 'en',
-        callback: done(resolve),
-        'error-callback': done(() => reject(new Error(t('The human check failed. Please try again.')))),
-        'timeout-callback': done(() => reject(new Error(t('The human check timed out. Please try again.')))),
-      });
-    });
-  }
-
   // A small "Last edited by ..." line under pages and tables.
   const lastEdited = (name, at) => (at ? el('p', { class: 'modified' }, name ? t('Last edited by {name}, {date}', { name, date: formatDate(at) }) : t('Last changed {date}', { date: formatDate(at) })) : null);
 
-  async function move(list, item, dir, endpoint, extra = {}) {
-    const ids = list.map((x) => x.id);
-    const i = ids.indexOf(item.id);
-    const j = i + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    await api(endpoint, { method: 'POST', body: { ids, ...extra } });
-    await reload();
-    render();
-  }
-
   function sectionMenu(anchor, sec, secPages) {
-    const all = sections();
     showMenu(anchor, [
       {
         text: t('Rename…'),
@@ -1165,26 +955,6 @@
     ]);
   }
 
-  async function renamePage(p) {
-    const title = await dialog({ title: t('Rename the page'), text: t('Links to the page are updated automatically.'), input: { value: p.title }, confirm: t('Save') });
-    if (!title || title === p.title) return;
-    const r = await api('pages/' + p.id, { method: 'PATCH', body: { title } });
-    await reload();
-    const cur = currentRoute().page;
-    if (!cur || cur.id === p.id) history.replaceState(null, '', p.is_home ? '/' : '/' + r.slug);
-    render();
-  }
-  async function movePageToSection(p) {
-    const opts = pageSections().map((s) => ({ value: String(s.id), label: s.name }));
-    if (!opts.length) return toast(t('Create a section first'), true);
-    const v = await dialog({ title: t('Move to section'), select: { options: opts, value: String(p.section_id) }, confirm: t('Move') });
-    if (!v) return;
-    await api('pages/' + p.id, { method: 'PATCH', body: { section_id: parseInt(v, 10) } });
-    S.openSections.add(parseInt(v, 10));
-    saveOpen();
-    await reload();
-    render();
-  }
   async function deletePage(p) {
     const ok = await confirmDlg(t('Delete "{name}"?', { name: p.title }), t('The page will be deleted. Admins can restore it from Recently deleted. Links to it show as empty links.'), t('Delete'), true);
     if (!ok) return;
@@ -1192,15 +962,6 @@
     await reload();
     if (!currentRoute().page) navigate('/', { replace: true });
     else render();
-  }
-  function pageMenu(anchor, p) {
-    const siblings = pages().filter((x) => x.section_id === p.section_id && !x.is_home);
-    showMenu(anchor, [
-      { text: t('Rename…'), run: () => renamePage(p) },
-      { text: t('Move to section…'), run: () => movePageToSection(p) },
-      '-',
-      { text: t('Delete the page'), danger: true, run: () => deletePage(p) },
-    ]);
   }
   function pageOptionsMenu(anchor, p) {
     const setOpt = async (key, val) => {
@@ -1260,66 +1021,17 @@
     }
     const dlg = el('dialog', { class: 'dlg dlg-wide' });
     const field = (label, input, hint) => el('div', { class: 'field' }, el('label', {}, label), input, hint ? el('small', {}, hint) : null);
-    const from = el('input', { type: 'email', value: s.email_from, placeholder: 'name@example.org' });
-    const host = el('input', { value: s.smtp_host, placeholder: t('e.g. smtp.gmail.com') });
-    const port = el('input', { value: s.smtp_port || '465', placeholder: '465' });
-    const user = el('input', { value: s.smtp_user, placeholder: t('login name / email'), autocomplete: 'off' });
-    const pass = el('input', { type: 'password', placeholder: s.smtp_pass_set ? t('•••••••• (saved, leave empty to keep)') : t('password / app password'), autocomplete: 'new-password' });
     const title = el('input', { value: s.site_title || '', required: true });
     const lang = el('select', {}, el('option', { value: 'en' }, 'English'), el('option', { value: 'sv' }, 'Svenska'));
     lang.value = s.language || 'en';
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
     const gsheet = el('input', { value: s.google_sheet || '', placeholder: 'https://docs.google.com/spreadsheets/d/…', autocomplete: 'off' });
-    const visitorWrites = tables().some((x) => !x.config.sheet && (x.config.public_add || x.config.public_edit));
-    const tsKey = el('input', { value: s.turnstile_site_key || '', placeholder: '0x4AAAA…', autocomplete: 'off' });
-    const tsSecret = el('input', { type: 'password', placeholder: s.turnstile_secret_set ? t('•••••••• (saved, leave empty to keep)') : '0x4AAAA…', autocomplete: 'new-password' });
-    const lim = s.limits || {};
-    const limitInputs = {};
-    const limitField = (k, label) => {
-      limitInputs[k] = el('input', { type: 'number', min: 0, value: lim[k] ?? '' });
-      return field(label, limitInputs[k]);
-    };
     const err = el('div', { class: 'err' });
-    const testNote = el('div', { class: 'admin-note' });
 
-    const collect = () => ({
-      site_title: title.value,
-      language: lang.value,
-      visitor_password: gate.value,
-      limits: Object.fromEntries(Object.entries(limitInputs).map(([k, i]) => [k, i.value])),
-      email_from: from.value,
-      smtp_host: host.value,
-      smtp_port: port.value,
-      smtp_user: user.value,
-      ...(pass.value ? { smtp_pass: pass.value } : {}),
-      google_sheet: gsheet.value,
-      turnstile_site_key: tsKey.value,
-      ...(tsSecret.value ? { turnstile_secret: tsSecret.value } : {}),
-    });
     const save = async () => {
-      await api('settings', { method: 'PATCH', body: collect() });
-      pass.value = '';
+      await api('settings', { method: 'PATCH', body: { site_title: title.value, language: lang.value, google_sheet: gsheet.value, visitor_password: gate.value } });
       await reload();
     };
-
-    const testBtn = el(
-      'button',
-      {
-        class: 'btn',
-        type: 'button',
-        onclick: async () => {
-          testNote.replaceChildren(t('Saving and sending…'));
-          try {
-            await save();
-            const r = await api('settings/test-email', { method: 'POST', body: { to: S.site.me } });
-            testNote.replaceChildren(el('span', { style: { color: 'var(--accent-hover)' } }, t('Test email sent to {to}. Check the inbox (and the spam folder).', { to: r.to })));
-          } catch (ex) {
-            testNote.replaceChildren(el('span', { class: 'err' }, ex.message));
-          }
-        },
-      },
-      t('Save and send test email')
-    );
     const form = el(
       'form',
       {
@@ -1341,24 +1053,6 @@
       field(t('Language'), lang, t('The language of menus and buttons. Your own texts are not translated.')),
       field(t('Google Sheet'), gsheet, t('The open Google Sheet that holds the tables, one tab per table. Share it as "Anyone with the link can edit" so people can add themselves.')),
       field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
-      // Limits and the human check only matter where visitors change things on the site itself (not in the Google Sheet).
-      ...(visitorWrites ? [
-      el('h4', { class: 'settings-sub' }, t('Limits')),
-      el('p', { class: 'settings-intro' }, t('Protect the site from floods of rows. When a limit is reached, visitors are told to try later; admins are never limited. The site runs on Cloudflare’s free plan, which stops rather than charges when its own limits are reached.')),
-      el('div', { class: 'limit-grid' },
-        limitField('visitor_hour', t('Changes per visitor per hour')),
-        limitField('visitor_day', t('Changes per visitor per day')),
-        limitField('site_day', t('Changes by all visitors per day')),
-        limitField('rows_per_table', t('Rows per table')),
-        limitField('field_chars', t('Characters per cell')),
-        limitField('files_mb', t('Uploaded files, MB in total'))
-      ),
-      el('h4', { class: 'settings-sub' }, t('Human check')),
-      el('p', { class: 'settings-intro' }, t('Cloudflare Turnstile checks that visitors are human before they add something new, usually without them noticing. It is free. Create a widget at dash.cloudflare.com → Turnstile for this site’s address, then paste its two keys here. Leave empty to turn the check off.')),
-      field(t('Site key'), tsKey),
-      field(t('Secret key'), tsSecret, t('Stored in the site’s database and never shown to visitors.'))
-      ] : []),
-      // Email (password reset links) is not offered for now: admins set each other's passwords under Admins.
       err,
       el('div', { class: 'actions' }, el('span', { style: { flex: 1 } }), el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
     );
@@ -1382,104 +1076,6 @@
     app.replaceChildren(el('div', { class: 'login-wrap' }, ...kids));
   }
 
-  function renderForgot(prefill = '') {
-    document.title = t('Forgot password') + ' - ' + S.site.title;
-    const err = el('div', { class: 'err', role: 'alert' });
-    const email = el('input', { type: 'email', id: 'email', autocomplete: 'username', required: true, value: prefill });
-    const btn = el('button', { class: 'btn primary', type: 'submit' }, t('Send link'));
-    const form = el(
-      'form',
-      {
-        class: 'login',
-        onsubmit: async (e) => {
-          e.preventDefault();
-          btn.disabled = true;
-          err.textContent = '';
-          try {
-            await api('password/forgot', { method: 'POST', body: { email: email.value } });
-            authCard(
-              el(
-                'div',
-                { class: 'login' },
-                el('h1', {}, t('Check your email')),
-                el('p', {}, t('If {email} is an admin, we have sent a link to choose a new password. The link is valid for one hour.', { email: email.value })),
-                el('a', { class: 'back', href: '/admin' }, t('← Back to login'))
-              )
-            );
-          } catch (ex) {
-            err.textContent = ex.message;
-            btn.disabled = false;
-          }
-        },
-      },
-      el('h1', {}, t('Forgot your password?')),
-      el('p', {}, t('Enter your email address and we will send a link where you choose a new password.')),
-      el('label', { for: 'email' }, t('Email')),
-      email,
-      err,
-      btn,
-      el('a', { class: 'back', href: '/admin' }, t('← Back to login'))
-    );
-    authCard(form);
-    email.focus();
-  }
-
-  async function renderReset() {
-    const token = new URLSearchParams(location.search).get('token');
-    document.title = t('Choose password') + ' - ' + S.site.title;
-    let info;
-    try {
-      info = await api('password/check?token=' + encodeURIComponent(token || ''));
-    } catch (ex) {
-      authCard(
-        el(
-          'div',
-          { class: 'login' },
-          el('h1', {}, t('The link does not work')),
-          el('p', {}, ex.message),
-          el('button', { class: 'btn primary', type: 'button', onclick: () => renderForgot() }, t('Ask for a new link')),
-          el('a', { class: 'back', href: '/' }, t('← To the site'))
-        )
-      );
-      return;
-    }
-    const err = el('div', { class: 'err', role: 'alert' });
-    const pass = el('input', { type: 'password', id: 'password', autocomplete: 'new-password', required: true, minlength: 8 });
-    const pass2 = el('input', { type: 'password', id: 'password2', autocomplete: 'new-password', required: true, minlength: 8 });
-    const btn = el('button', { class: 'btn primary', type: 'submit' }, t('Save and log in'));
-    const form = el(
-      'form',
-      {
-        class: 'login',
-        onsubmit: async (e) => {
-          e.preventDefault();
-          err.textContent = '';
-          if (pass.value !== pass2.value) return (err.textContent = t('The passwords do not match.'));
-          btn.disabled = true;
-          try {
-            await api('password/set', { method: 'POST', body: { token, password: pass.value } });
-            await reload();
-            navigate('/', { replace: true });
-            toast(info.purpose === 'invite' ? t('Welcome! You are logged in as admin.') : t('The password has been changed.'));
-          } catch (ex) {
-            err.textContent = ex.message;
-            btn.disabled = false;
-          }
-        },
-      },
-      el('h1', {}, info.purpose === 'invite' ? t('Welcome!') : t('Choose a new password')),
-      el('p', {}, `${info.email} · ${S.site.title}`),
-      el('input', { type: 'email', autocomplete: 'username', value: info.email, style: { display: 'none' }, readonly: true }),
-      el('label', { for: 'password' }, t('Password (at least 8 characters)')),
-      pass,
-      el('label', { for: 'password2' }, t('Repeat the password')),
-      pass2,
-      err,
-      btn
-    );
-    authCard(form);
-    pass.focus();
-  }
 
   function renderLogin() {
     document.title = t('Log in') + ' - ' + S.site.title;
@@ -1513,30 +1109,11 @@
       pass,
       err,
       btn,
-      S.site.settings.email ? el('a', { class: 'back', href: '#', onclick: (e) => { e.preventDefault(); renderForgot(email.value); } }, t('Forgot your password?')) : el('p', { class: 'muted' }, t('Forgot your password? Ask another admin to set a new one under Admins.')),
+      el('p', { class: 'muted' }, t('Forgot your password? Ask another admin to set a new one under Admins.')),
       el('a', { class: 'back', href: '/' }, t('← To the site'))
     );
     authCard(form);
     email.focus();
-  }
-
-  // ---------------------------------------------------------------- admins & password
-  function showInviteResult(note, r, email, isInvite) {
-    note.replaceChildren();
-    if (r.sent) {
-      note.append(isInvite ? t('Invitation sent to {email}.', { email }) : t('A reset link has been sent to {email}.', { email }));
-      return;
-    }
-    const link = el('input', { value: r.link, readonly: true, onclick: (ev) => ev.target.select() });
-    note.append(
-      el(
-        'p',
-        {},
-        r.warning ? t('The email could not be sent ({w}).', { w: r.warning }) + ' ' : t('Sending email is not set up yet.') + ' ',
-        t('Send this link to {email} yourself:', { email })
-      ),
-      link
-    );
   }
 
   async function manageAdmins() {
@@ -1676,7 +1253,6 @@
     dlg.showModal();
     nameIn.focus();
   }
-
 
   async function changePassword() {
     const dlg = el('dialog', { class: 'dlg' });
@@ -1905,9 +1481,10 @@
     });
   }
 
-  // ================================================================ built-in tables
-  // A table section holds rows that visitors can add (and, if allowed, edit) through a form.
-  // Columns, who may add or edit, and approval are set per table by admins (⋯ → Table settings).
+  // ================================================================ tables and calendars
+  // A table shows one tab of the site's Google Sheet; people add and edit rows in the sheet.
+  // Admins choose how it is shown (grouping, hidden columns, headers). A calendar holds events
+  // that admins add on the site.
 
   function safeUrl(u) {
     u = String(u || '').trim();
@@ -1933,7 +1510,6 @@
   const colOf = (sec, key) => cols(sec).find((c) => c.key === key);
   const visibleCols = (sec) => cols(sec).filter((c) => !c.hidden || S.site.admin);
   const tableState = {}; // section id -> { query, group }
-  const sheetState = {}; // section id -> { query, sort, desc }
 
   // One cell value as DOM: links, tags as pills, links to other rows.
   const imageSrc = (v) => (/^https:\/\//i.test(v) ? v : v && hasFile(v) ? fileUrl(v) : null);
@@ -1954,7 +1530,7 @@
         let href = null;
         if (col.type === 'tags') href = '/tags/' + slugText(col.label) + '/' + slugText(val);
         else {
-          const target = (idx().bySec.get(col.link_to) || []).find((x) => !x.pending && norm(x.title) === norm(val));
+          const target = (idx().bySec.get(col.link_to) || []).find((x) => norm(x.title) === norm(val));
           if (target) href = target.url;
         }
         if (pills) return href ? el('a', { class: 'pill', href }, val) : el('span', { class: 'pill' }, val);
@@ -1965,7 +1541,7 @@
     }
     if (col.type === 'long') {
       // Admins' calendar events can only be written by admins, so they get the full page Markdown (embeds and all).
-      const trusted = e.sec.config.calendar && e.row.data.source !== 'network';
+      const trusted = !!e.sec.config.calendar; // events are written by admins
       return el('div', { class: 'long-text markdown', html: trusted ? renderMarkdown(v).html : richHtml(v) });
     }
     if (col.type === 'date') return el('span', {}, formatWhen(v));
@@ -1973,7 +1549,6 @@
       const src = imageSrc(v);
       return src ? el('img', { class: 'cell-img', src, alt: '', loading: 'lazy' }) : null;
     }
-    if (col.auto && col.key === 'source') return el('span', {}, sourceLabel(e.sec, v));
     return el('span', {}, v);
   }
 
@@ -1997,7 +1572,7 @@
 
   // ---------- rich text in "Long text (rich)" columns
   // Stored as a small, safe subset of Markdown: **bold**, *italic*, [links](https://...), lists and paragraphs.
-  // Anyone can write in tables, so this never lets raw HTML through.
+  // Anyone with the sheet link can write in a table, so this never lets raw HTML through.
   // [[Internal links]] work as on pages (to pages, table rows and files); the editor keeps them as typed.
   function richHtml(md, { editing = false } = {}) {
     const e = (x) => esc(x);
@@ -2023,166 +1598,8 @@
       })
       .join('');
   }
-  // The editor's HTML back to that Markdown subset.
-  function htmlToMd(root) {
-    const walk = (n) => {
-      if (n.nodeType === 3) return n.nodeValue.replace(/ /g, ' ');
-      if (n.nodeType !== 1) return '';
-      const tag = n.tagName.toLowerCase();
-      const kids = () => [...n.childNodes].map(walk).join('');
-      if (tag === 'br') return '\n';
-      if (tag === 'b' || tag === 'strong') { const k = kids(); return k.trim() ? `**${k.trim()}**` : k; }
-      if (tag === 'i' || tag === 'em') { const k = kids(); return k.trim() ? `*${k.trim()}*` : k; }
-      if (tag === 'a') { const href = n.getAttribute('href') || ''; const k = kids(); return /^(https?:|mailto:)/i.test(href) ? `[${k || href}](${href})` : k; }
-      if (tag === 'ul' || tag === 'ol') return '\n\n' + [...n.children].map((li, i) => (tag === 'ol' ? `${i + 1}. ` : '- ') + walk(li).replace(/\n+/g, ' ').trim()).join('\n') + '\n\n';
-      if (tag === 'p' || tag === 'div' || /^h\d$/.test(tag)) return '\n\n' + kids() + '\n\n';
-      return kids();
-    };
-    return walk(root).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  }
-  // A small editor that opens under a long-text cell: bold, italic, link and lists, like a word processor.
-  function richEditor(textarea) {
-    let pop = null;
-    let quiet = false;
-    const close = () => {
-      if (!pop) return;
-      pop.remove();
-      pop = null;
-      document.removeEventListener('mousedown', outside, true);
-      quiet = true;
-      textarea.focus();
-      quiet = false;
-      textarea.blur(); // leaving the cell saves the row
-    };
-    const outside = (ev) => { if (pop && !pop.contains(ev.target) && ev.target !== textarea) close(); };
-    const open = () => {
-      if (pop || quiet || textarea.readOnly) return;
-      const area = el('div', { class: 'rich-area markdown', contenteditable: 'true', html: richHtml(textarea.value, { editing: true }), role: 'textbox', 'aria-multiline': 'true', 'aria-label': textarea.getAttribute('aria-label') });
-      const sync = () => { textarea.value = htmlToMd(area); };
-      const cmd = (name, arg) => (ev) => { ev.preventDefault(); area.focus(); document.execCommand(name, false, arg); sync(); };
-      const linkBtn = async (ev) => {
-        ev.preventDefault();
-        const sel = window.getSelection();
-        const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
-        document.removeEventListener('mousedown', outside, true);
-        const url = await dialog({ title: t('Add a link'), input: { placeholder: 'https://' }, confirm: t('Add') });
-        document.addEventListener('mousedown', outside, true);
-        if (!url) return area.focus();
-        const href = /^(https?:|mailto:)/i.test(url) ? url : 'https://' + url;
-        area.focus();
-        if (range) { sel.removeAllRanges(); sel.addRange(range); }
-        if (range && !range.collapsed) document.execCommand('createLink', false, href);
-        else document.execCommand('insertHTML', false, `<a href="${esc(href)}">${esc(url)}</a>`);
-        sync();
-      };
-      const b = (label, title, fn, cls = '') => el('button', { type: 'button', class: 'rich-btn ' + cls, title, 'aria-label': title, onmousedown: fn }, label);
-      pop = el(
-        'div',
-        { class: 'rich-pop' },
-        el('div', { class: 'rich-bar' },
-          b('B', t('Bold'), cmd('bold'), 'b'),
-          b('I', t('Italic'), cmd('italic'), 'i'),
-          b(t('Link'), t('Add a link'), linkBtn),
-          b('• ' + t('List'), t('Bulleted list'), cmd('insertUnorderedList')),
-          b('1. ' + t('List'), t('Numbered list'), cmd('insertOrderedList')),
-          el('span', { style: { flex: 1 } }),
-          el('button', { type: 'button', class: 'btn primary tiny', onmousedown: (ev) => { ev.preventDefault(); sync(); close(); } }, t('Done'))
-        ),
-        area
-      );
-      area.addEventListener('input', sync);
-      area.addEventListener('paste', (ev) => { ev.preventDefault(); document.execCommand('insertText', false, ev.clipboardData.getData('text/plain')); });
-      area.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape') { ev.preventDefault(); sync(); close(); }
-        if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') linkBtn(ev);
-      });
-      const r = textarea.getBoundingClientRect();
-      const w = Math.min(Math.max(r.width, 440), innerWidth - 16);
-      Object.assign(pop.style, { left: Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px', top: Math.min(r.top, innerHeight - 320) + 'px', width: w + 'px' });
-      document.body.append(pop);
-      document.addEventListener('mousedown', outside, true);
-      area.focus();
-      const sel = window.getSelection();
-      sel.selectAllChildren(area);
-      sel.collapseToEnd();
-    };
-    textarea.addEventListener('focus', open);
-  }
 
-  // ---------- shared option lists (/lists, admins only)
-  // Like the old "Lists" sheet: one column of options per tag column name (Topics, Country, ...).
-  // Everyone picks from these when filling in a table, and can type a new value, which then joins the list.
-  function renderLists(inner) {
-    inner.append(
-      el('h1', { class: 'page-title' }, t('Shared lists')),
-      el('p', { class: 'lead' }, t('The options people can pick from in tag columns. A column with the same name in several tables shares one list. New values typed into a table are added here automatically. Renaming a value here changes it in every row that uses it.'))
-    );
-    const lists = sharedLists();
-    const status = el('p', { class: 'sheet-status', 'aria-live': 'polite' });
-    inner.append(status);
-    const say = (m, err) => { status.textContent = m; status.classList.toggle('err', !!err); };
-    const savedAll = () => Object.fromEntries(Object.entries(sharedLists()).map(([h, l]) => [h, l.saved]));
-    const uses = (hub, v) => [...idx().tags.values()].find((x) => x.hub === hub && norm(x.value) === norm(v))?.entries.size || 0;
-    const run = async (fn) => {
-      say(t('Saving…'));
-      try { await fn(); await reload(); render(); } catch (ex) { say(ex.message, true); }
-    };
-    const grid = el('div', { class: 'lists-grid' });
-    inner.append(grid);
-    if (!Object.keys(lists).length) grid.append(el('p', {}, t('There are no tag columns yet. Give a table column the type "Tags" and its list shows here.')));
-    for (const [hub, l] of Object.entries(lists)) {
-      const tbody = el('tbody');
-      for (const v of l.values) {
-        const n = uses(hub, v);
-        const input = el('input', { class: 'cell', value: v, 'aria-label': l.label });
-        input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
-        input.addEventListener('change', () => {
-          const to = input.value.trim();
-          if (!to || to === v) return (input.value = v);
-          run(async () => {
-            if (n) await api('lists/rename', { method: 'POST', body: { hub, from: v, to } });
-            const all = savedAll();
-            const cur = all[hub] || [];
-            all[hub] = cur.some((x) => norm(x) === norm(v)) ? cur.map((x) => (norm(x) === norm(v) ? to : x)) : [...cur, to];
-            await api('lists', { method: 'PATCH', body: { lists: all } });
-          });
-        });
-        const del = n
-          ? el('span', { class: 'muted small', title: t('Used in {n} rows. Rename it, or remove it from those rows, to take it off the list.', { n }) }, String(n))
-          : iconBtn('close', t('Remove from the list'), () =>
-              run(async () => {
-                const all = savedAll();
-                all[hub] = (all[hub] || []).filter((x) => norm(x) !== norm(v));
-                await api('lists', { method: 'PATCH', body: { lists: all } });
-              })
-            );
-        tbody.append(el('tr', {}, el('td', {}, input), el('td', { class: 'row-tail' }, del)));
-      }
-      const add = el('input', { class: 'cell', placeholder: t('Add an option…'), 'aria-label': t('Add an option…') });
-      const addIt = () => {
-        const v = add.value.trim();
-        if (!v || l.values.some((x) => norm(x) === norm(v))) return (add.value = '');
-        run(async () => {
-          const all = savedAll();
-          all[hub] = [...(all[hub] || []), v];
-          await api('lists', { method: 'PATCH', body: { lists: all } });
-          setTimeout(() => document.querySelector(`#list-${hub} tr.row-new .cell`)?.focus(), 50);
-        });
-      };
-      add.addEventListener('keydown', (e) => e.key === 'Enter' && addIt());
-      add.addEventListener('change', addIt);
-      tbody.append(el('tr', { class: 'row-new' }, el('td', {}, add), el('td', { class: 'row-tail' })));
-      grid.append(
-        el('div', { class: 'list-col', id: 'list-' + hub },
-          el('div', { class: 'sheet-wrap' }, el('table', { class: 'sheet' },
-            el('thead', {}, el('tr', {}, el('th', {}, l.label), el('th', { class: 'muted small', title: t('Rows using it') }, '#'))),
-            tbody)))
-      );
-    }
-    if (location.hash) requestAnimationFrame(() => document.getElementById('list-' + location.hash.slice(1))?.scrollIntoView({ block: 'start' }));
-  }
-
-  // ---------- the full map page (/map) and the site search in the menu
+  // ---------- the full map page (/map)
   function renderMap(inner) {
     inner.append(
       el('h1', { class: 'page-title' }, t('Full map')),
@@ -2218,52 +1635,10 @@
     });
   }
 
-  function siteSearch() {
-    const wrap = el('div', { class: 'site-search' });
-    const input = el('input', { type: 'search', class: 'site-search-input', placeholder: t('Search…'), 'aria-label': t('Search the site') });
-    const list = el('ul', { class: 'search-results', hidden: true });
-    let hits = [];
-    const run = () => {
-      const q = norm(input.value);
-      if (!q) {
-        list.hidden = true;
-        return;
-      }
-      const words = q.split(' ');
-      const match = (txt) => words.every((w) => norm(txt).includes(w));
-      hits = [
-        ...pages().filter((p) => match(p.title + ' ' + p.content)).map((p) => ({ title: p.title, sub: '', url: pageUrl(p) })),
-        ...[...idx().entries.values()].filter((e) => !e.pending && match(visibleCols(e.sec).map((c) => e.row.data[c.key] || '').join(' '))).map((e) => ({ title: e.title, sub: e.sec.name, url: e.url })),
-        ...[...idx().tags.values()].filter((x) => match(x.value)).map((x) => ({ title: x.value, sub: x.hubLabel, url: x.url })),
-      ].slice(0, 10);
-      list.replaceChildren(
-        ...(hits.length
-          ? hits.map((h) => el('li', {}, el('a', { href: h.url, onclick: () => (input.value = '') }, h.title), h.sub ? el('span', { class: 'muted' }, ' · ' + h.sub) : null))
-          : [el('li', { class: 'muted' }, t('Nothing found'))])
-      );
-      list.hidden = false;
-    };
-    input.addEventListener('input', run);
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && hits[0]) {
-        input.value = '';
-        list.hidden = true;
-        navigate(hits[0].url);
-      }
-      if (e.key === 'Escape') {
-        input.value = '';
-        list.hidden = true;
-      }
-    });
-    input.addEventListener('blur', () => setTimeout(() => (list.hidden = true), 200));
-    wrap.append(input, list);
-    return wrap;
-  }
 
-  // ---------- tables: a styled view (default) and an editable sheet (?sheet)
+  // ---------- tables from the Google Sheet
   // Both share one list of columns: adding, renaming or moving a column in the sheet changes the view too.
   // Hiding a column only affects the view, and is remembered separately for each group button.
-  const isSheet = () => new URLSearchParams(location.search).has('sheet');
   const caret = '<path d="m6 9 6 6 6-6"/>';
   ICON.grid = '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M9.5 4.5v15"/>';
 
@@ -2290,7 +1665,7 @@
   }
   const asBadges = (c) => (c.display ? c.display === 'badges' : c.type === 'tags' || c.type === 'link');
 
-  function tableHead(inner, sec, sheet) {
+  function tableHead(inner, sec) {
     const admin = S.site.admin;
     const cfg = sec.config;
     const head = el('div', { class: 'page-head' }, editable(el('h1', { class: 'page-title' }, sec.name), sec.name, (name) => renameSection(sec, name)));
@@ -2298,29 +1673,24 @@
     if (cfg.sheet) {
       // Tables from the Google Sheet: people add and edit rows in the sheet's tab.
       if (sec.sheet_url) tools.append(el('a', { class: 'btn primary', href: sec.sheet_url, target: '_blank', rel: 'noopener', title: t('Opens the Google Sheet') }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
-    } else if (!cfg.calendar || cfg.public_add || admin)
-      tools.append(
-        sheet
-          ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
-          : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + (cfg.calendar ? '/new' : '?sheet') }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
-      );
-    if (admin && !sheet && cfg.calendar)
+    } else if (cfg.calendar && admin) {
+      tools.append(el('a', { class: 'btn primary', href: secUrl(sec) + '/new' }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
       tools.append(
         iconBtn('edit', t('Change the button text'), async () => {
-          const v = await dialog({ title: t('Button text'), text: cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : '', input: { value: addLabel(sec) }, confirm: t('Save') });
+          const v = await dialog({ title: t('Button text'), input: { value: addLabel(sec) }, confirm: t('Save') });
           if (v != null) await saveConfig(sec, (x) => (x.add_label = v.trim()));
         }, 'pen')
       );
+    }
     if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Page options'), 'aria-label': t('Page options'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
     head.append(tools);
     inner.append(head);
-    if (cfg.intro && !sheet) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
+    if (cfg.intro) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
   }
 
-  const addLabel = (sec) => (sec.config.add_label || '').replace(/[.…]+$/, '') || (sec.config.public_add || S.site.admin ? t('Add to {table}', { table: sec.name }) : t('Open as sheet'));
+  const addLabel = (sec) => (sec.config.add_label || '').replace(/[.…]+$/, '') || (sec.config.calendar ? t('Add an event') : t('Add to {table}', { table: sec.name }));
 
   function renderTable(inner, sec) {
-    if (isSheet() && !sec.config.sheet) return renderSheet(inner, sec);
     if (sec.config.calendar) return renderCalendar(inner, sec);
     const cfg = sec.config;
     const admin = S.site.admin;
@@ -2332,29 +1702,11 @@
     const hidden = hiddenIn(sec, groupKey);
     let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key) && !c.auto);
     if (!shownCols.length && cols(sec).length) shownCols = [colOf(sec, cfg.title) || cols(sec)[0]];
-    tableHead(inner, sec, false);
+    tableHead(inner, sec);
     if (sec.sheet_error)
       inner.append(el('p', { class: 'notice' }, admin ? [t('The Google Sheet tab could not be read: {error}', { error: sec.sheet_error }), ' ', el('a', { href: '#', onclick: (ev) => { ev.preventDefault(); linkTab(sec); } }, t('Link the tab again…'))] : t('This list could not be loaded right now. Please try again in a minute.')));
 
-    const pending = all.filter((e) => e.pending);
-    if (admin && pending.length) {
-      const box = el('div', { class: 'pending-box' }, el('h3', {}, t('Waiting for approval ({n})', { n: pending.length })));
-      for (const e of pending)
-        box.append(
-          el(
-            'div',
-            { class: 'pending-row' },
-            el('a', { href: e.url }, e.title),
-            el('span', { class: 'muted' }, shownCols.filter((c) => c.key !== cfg.title).map((c) => e.row.data[c.key]).filter(Boolean).join(' · ')),
-            el('span', { style: { flex: 1 } }),
-            el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')),
-            el('button', { class: 'btn danger', type: 'button', onclick: () => deleteRow(e) }, t('Delete'))
-          )
-        );
-      inner.append(box);
-    }
-
-    const live = all.filter((e) => !e.pending);
+    const live = all;
     const search = el('input', { class: 'table-search', type: 'search', placeholder: cfg.search_placeholder || t('Search…'), value: st.query, 'aria-label': t('Search') });
     inner.append(
       admin
@@ -2416,7 +1768,6 @@
       );
     const box = el('div', { class: 'groups' });
     inner.append(box);
-    if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
 
     const th = (c) => {
       const cell = el('th', { scope: 'col' }, el('span', {}, c.label));
@@ -2501,25 +1852,21 @@
   function renderEventEditor(inner, sec, entry) {
     const cfg = sec.config;
     const admin = S.site.admin;
-    if (entry && !admin && entry.row.data.source !== 'network') {
-      inner.append(el('p', { class: 'notice' }, t('Only admins can change this event.')));
-      return;
-    }
-    if (!entry && !admin && !cfg.public_add) {
-      inner.append(el('p', { class: 'notice' }, t('Only admins can add events here.')));
+    if (!admin) {
+      inner.append(el('p', { class: 'notice' }, t('Only admins can add and change events.')));
       return;
     }
     const data = { ...(entry ? entry.row.data : {}) };
     const titleCol = colOf(sec, cfg.title) || cols(sec)[0];
     const longCol = cols(sec).find((c) => c.type === 'long');
     const imgCol = cols(sec).find((c) => c.type === 'image');
-    const propCols = cols(sec).filter((c) => c !== titleCol && c !== longCol && c !== imgCol && !c.auto && (!c.hidden || admin));
+    const propCols = cols(sec).filter((c) => c !== titleCol && c !== longCol && c !== imgCol && !c.auto);
     const dirty = () => (S.dirty = true);
 
     const title = el('input', { class: 'title-input page-title', value: data[titleCol.key] || '', placeholder: t('Event title'), 'aria-label': titleCol.label });
     title.addEventListener('input', dirty);
 
-    // Optional image: admins upload or paste a link, visitors paste a link.
+    // Optional image: upload one or paste a link.
     const imgBox = el('div', { class: 'event-image-edit' });
     const fileIn = el('input', { type: 'file', accept: 'image/*', hidden: true });
     const drawImg = () => {
@@ -2527,11 +1874,11 @@
       imgBox.replaceChildren(
         ...(src ? [el('img', { class: 'entry-img', src, alt: '' })] : []),
         el('div', { class: 'image-tools' },
-          admin ? el('button', { class: 'btn', type: 'button', onclick: () => fileIn.click() }, svg(ICON.image, 'width="15" height="15"'), src ? t('Change image') : t('Add image')) : null,
+          el('button', { class: 'btn', type: 'button', onclick: () => fileIn.click() }, svg(ICON.image, 'width="15" height="15"'), src ? t('Change image') : t('Add image')),
           el('button', { class: 'btn', type: 'button', onclick: async () => {
             const v = await dialog({ title: t('Image link'), text: t('A link to an image on the web, starting with https://'), input: { value: /^https:/.test(data[imgCol.key] || '') ? data[imgCol.key] : '', placeholder: 'https://' }, confirm: t('Save') });
             if (v) { data[imgCol.key] = v.trim(); dirty(); drawImg(); }
-          } }, admin ? t('Image link…') : src ? t('Change image link') : t('Add image link')),
+          } }, t('Image link…')),
           src ? el('button', { class: 'btn', type: 'button', onclick: () => { data[imgCol.key] = ''; dirty(); drawImg(); } }, t('Remove image')) : null)
       );
     };
@@ -2561,7 +1908,6 @@
         field = el('span', { class: 'prop-date' }, di, ti);
       } else {
         const input = el('input', { type: c.type === 'url' ? 'url' : c.type === 'email' ? 'email' : 'text', value: data[c.key] || '', placeholder: c.type === 'url' ? 'https://' : c.hint || '', 'aria-label': c.label });
-        if (c.type === 'tags' || c.type === 'link') attachPicker(input, c);
         getters[c.key] = () => input.value;
         field = input;
       }
@@ -2578,13 +1924,11 @@
       if (imgCol) out[imgCol.key] = data[imgCol.key] || '';
       if (longCol) out[longCol.key] = ed ? ed.getValue() : data[longCol.key] || '';
       if (!out[titleCol.key]) return toast(t('Give the event a title.'), true);
-      const editor_name = await editorName();
-      if (editor_name === undefined) return toast(t('Type your name to save.'), true);
       status.textContent = t('Saving…');
       try {
         const r = entry
-          ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data: out, editor_name } })
-          : await api('rows', { method: 'POST', body: { section_id: sec.id, data: out, editor_name, human: await humanToken() } });
+          ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data: out } })
+          : await api('rows', { method: 'POST', body: { section_id: sec.id, data: out } });
         S.dirty = false;
         await reload();
         const fresh = idx().entries.get(r.id || (entry && entry.row.id));
@@ -2606,7 +1950,7 @@
       fileIn,
       props,
       longCol ? host : null,
-      el('p', { class: 'hint' }, admin ? t('Type [[ to link to a page, a person or a node. Drag in or paste images.') : [t('Type [[ to link to a page, a person or a node.'), ' ', t('What you write is public.')])
+      el('p', { class: 'hint' }, t('Type [[ to link to a page, a person or a node. Drag in or paste images.'))
     );
     if (longCol)
       loadEditor()
@@ -2622,21 +1966,19 @@
               const fl = S.site.files.map((f) => ({ value: f, hint: t('file') }));
               const en = [...idx().byTitle.values()].map((x) => ({ value: x.title, hint: x.sec.name }));
               const tb = tables().map((x) => ({ value: x.name, hint: t('table') }));
-              return embed ? (admin ? [...fl, ...pg] : []) : [...pg, ...tb, ...en];
+              return embed ? [...fl, ...pg] : [...pg, ...tb, ...en];
             },
             onChange: dirty,
             onSave: save,
-            onFiles: admin
-              ? async (files, insert) => {
-                  for (const f of files) {
-                    try {
-                      insert(`![[${await uploadFile(f)}]]\n`);
-                    } catch (ex) {
-                      toast(ex.message, true);
-                    }
-                  }
+            onFiles: async (files, insert) => {
+              for (const f of files) {
+                try {
+                  insert(`![[${await uploadFile(f)}]]\n`);
+                } catch (ex) {
+                  toast(ex.message, true);
                 }
-              : null,
+              }
+            },
           });
         })
         .catch((ex) => toast(ex.message, true));
@@ -2645,15 +1987,13 @@
 
   // ---------- calendars: a list of upcoming and past events
   function renderCalendar(inner, sec) {
-    const cfg = sec.config;
-    const admin = S.site.admin;
-    tableHead(inner, sec, false);
+    tableHead(inner, sec);
     const dateCol = cols(sec).find((c) => c.type === 'date');
     const endCol = cols(sec).filter((c) => c.type === 'date')[1];
     const imgCol = cols(sec).find((c) => c.type === 'image');
     const longCol = cols(sec).find((c) => c.type === 'long');
     const urlCol = cols(sec).find((c) => c.type === 'url');
-    const all = (idx().bySec.get(sec.id) || []).filter((e) => !e.pending || admin);
+    const all = idx().bySec.get(sec.id) || [];
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const when = (e) => parseWhen(dateCol && e.row.data[dateCol.key]);
@@ -2688,35 +2028,15 @@
         img ? el('img', { class: 'event-img', src: img, alt: '', loading: 'lazy' }) : null
       );
     };
-    const block = (title, list, note) => {
-      const up = list.filter((e) => !isPast(e)).sort((a, b) => sortKey(a) - sortKey(b));
-      const past = list.filter(isPast).sort((a, b) => sortKey(b) - sortKey(a));
-      const box = el('section', { class: 'cal-block' }, el('h2', { class: 'group-title' }, title));
-      if (note) box.append(el('p', { class: 'cal-note' }, note));
-      box.append(up.length ? el('ul', { class: 'events' }, up.map(card)) : el('p', { class: 'muted' }, t('No upcoming events.')));
-      if (past.length) box.append(el('details', { class: 'cal-past' }, el('summary', {}, t('Past events ({n})', { n: past.length })), el('ul', { class: 'events' }, past.map(card))));
-      return box;
-    };
-    const fromPublic = all.filter((e) => e.row.data.source === 'network');
-    if (!cfg.public_add && !fromPublic.length) {
-      // Admins only: one list, no sub-headings.
-      const b = block('', all);
-      b.querySelector('h2').remove();
-      inner.append(b);
-      if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
-      return;
-    }
-    inner.append(
-      block(cfg.admin_label || t('Events'), all.filter((e) => e.row.data.source !== 'network')),
-      block(cfg.network_label || t('Related events'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Added by the public.'), ' ', el('a', { href: secUrl(sec) + '/new' }, t('Add an event'))] : null)
-    );
-    if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
+    const up = all.filter((e) => !isPast(e)).sort((a, b) => sortKey(a) - sortKey(b));
+    const past = all.filter(isPast).sort((a, b) => sortKey(b) - sortKey(a));
+    inner.append(up.length ? el('ul', { class: 'events' }, up.map(card)) : el('p', { class: 'muted' }, t('No upcoming events.')));
+    if (past.length) inner.append(el('details', { class: 'cal-past' }, el('summary', {}, t('Past events ({n})', { n: past.length })), el('ul', { class: 'events' }, past.map(card))));
   }
 
   const setHidden = (sec, key, hide) =>
     saveConfig(sec, (cfg) => {
       cfg.columns.find((y) => y.key === key).list = !hide;
-      cfg.views = {};
     });
 
   // Which columns the table can be grouped by, and in what order; the first is how the table opens.
@@ -2798,435 +2118,10 @@
       ...(left >= 0 ? [{ text: t('Move left'), run: () => move(left) }] : []),
       ...(right < cfg.columns.length ? [{ text: t('Move right'), run: () => move(right) }] : []),
       '-',
-      cfg.sheet ? { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') } : { text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') },
+      { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
     ]);
   }
 
-  // The caret on a column in the sheet (admins): the columns themselves.
-  function sheetColumnMenu(anchor, sec, c) {
-    const cfg = sec.config;
-    const i = cfg.columns.findIndex((x) => x.key === c.key);
-    const n = cfg.columns.length;
-    const edit = (fn) => saveConfig(sec, (x) => fn(x.columns.find((y) => y.key === c.key), x));
-    const insert = async (at) => {
-      const label = await dialog({ title: t('New column'), input: { placeholder: t('Column name') }, confirm: t('Add column') });
-      if (!label) return;
-      await saveConfig(sec, (x) => x.columns.splice(at, 0, { label, type: 'text', list: true }));
-    };
-    showMenu(anchor, [
-      { label: c.label },
-      {
-        text: t('Rename…'),
-        run: async () => {
-          const label = await dialog({ title: t('Rename column'), input: { value: c.label }, confirm: t('Save') });
-          if (label && label.trim()) await edit((col) => (col.label = label.trim()));
-        },
-      },
-      '-',
-      { label: t('Type') },
-      ...COLUMN_TYPES().map((o) => ({
-        text: o.label,
-        check: c.type === o.value,
-        run: async () => {
-          if (o.value !== 'link') return edit((col) => (col.type = o.value));
-          const others = tables().filter((x) => x.id !== sec.id);
-          if (!others.length) return toast(t('There is no other table to link to yet.'), true);
-          const v = await dialog({ title: t('Link to which table?'), select: { options: others.map((x) => ({ value: String(x.id), label: x.name })), value: String(c.link_to || others[0].id) }, confirm: t('Save') });
-          if (v) await edit((col) => ((col.type = 'link'), (col.link_to = parseInt(v, 10))));
-        },
-      })),
-      '-',
-      ...(c.type === 'tags'
-        ? [
-            {
-              text: t('Edit the shared list of options…'),
-              run: () => navigate('/lists#' + slugText(c.label)),
-            },
-            {
-              text: t('Name of its view in the full map…'),
-              run: async () => {
-                const v = await dialog({ title: t('Name in the full map'), text: t('The full map can be shown one tag column at a time. This is the name of the button for this column.'), input: { value: c.map_label || t('By {name}', { name: c.label.toLowerCase() }) }, confirm: t('Save') });
-                if (v) await edit((col) => (col.map_label = v));
-              },
-            },
-          ]
-        : []),
-      ...(c.type === 'date' ? [{ text: t('Include time'), check: !!c.time, run: () => edit((col) => (col.time = !c.time)) }] : []),
-      { text: t('Required'), check: !!c.required, run: () => edit((col) => (col.required = !c.required)) },
-      { text: t('Private (only admins can see it)'), check: !!c.hidden, run: () => edit((col) => (col.hidden = !c.hidden)) },
-      '-',
-      ...(i > 0 ? [{ text: t('Move left'), run: () => saveConfig(sec, (x) => x.columns.splice(i - 1, 0, ...x.columns.splice(i, 1))) }] : []),
-      ...(i < n - 1 ? [{ text: t('Move right'), run: () => saveConfig(sec, (x) => x.columns.splice(i + 1, 0, ...x.columns.splice(i, 1))) }] : []),
-      { text: t('Insert column left'), run: () => insert(i) },
-      { text: t('Insert column right'), run: () => insert(i + 1) },
-      '-',
-      ...(c.key === cfg.title
-        ? []
-        : [
-            {
-              text: t('Delete column'),
-              danger: true,
-              run: async () => {
-                const ok = await confirmDlg(t('Delete the column "{name}"?', { name: c.label }), t('The column disappears from the sheet and the list. Its values are kept, so adding a column with the same name brings them back.'), t('Delete'), true);
-                if (ok) await saveConfig(sec, (x) => x.columns.splice(i, 1));
-              },
-            },
-          ]),
-    ]);
-  }
-
-  // A table is shown as a small spreadsheet: everyone sees every row, and (where the admins allow it)
-  // anyone can type straight into the cells or into the empty row at the bottom. A row is saved when
-  // the cursor leaves it. Every save is logged and can be undone from the change log.
-  function renderSheet(inner, sec) {
-    const cfg = sec.config;
-    const admin = S.site.admin;
-    const st = (sheetState[sec.id] ||= { query: '', sort: null, desc: false });
-    const all = idx().bySec.get(sec.id) || [];
-    const canEdit = admin || !!cfg.public_edit;
-    const canAdd = admin || !!cfg.public_add;
-    const gridCols = cols(sec).filter((c) => !c.hidden || admin || canAdd);
-
-    tableHead(inner, sec, true);
-    if (!admin && (canAdd || canEdit))
-      inner.append(
-        el(
-          'p',
-          { class: 'sheet-note' },
-          canEdit ? t('Anyone can add and edit rows here: click a cell and type. A row is saved when you leave it.') : t('Anyone can add a row here: type in the empty row at the bottom. It is saved when you leave the row.'),
-          ' ',
-          cfg.approval ? t('New rows are checked by an admin before they show on the site.') + ' ' : '',
-          t('What you write is public. Only add details about other people with their consent.')
-        )
-      );
-
-    const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
-    const status = el('span', { class: 'sheet-status', 'aria-live': 'polite' });
-    // Visitors: the name saved with their changes, shown so they can see and correct it.
-    const nameBox = !admin && (canAdd || canEdit) ? el('input', { class: 'name-box', type: 'text', value: savedName(), placeholder: t('Your name'), 'aria-label': t('Your name'), title: t('Saved with your changes in the "Edited by" column, so everyone can see who changed what.'), maxlength: 60 }) : null;
-    nameBox?.addEventListener('change', () => keepName(nameBox.value.trim()));
-    inner.append(el('div', { class: 'sheet-bar' }, search, nameBox ? el('label', { class: 'name-field' }, el('span', {}, t('Your name')), nameBox) : null, status));
-    const wrap = el('div', { class: 'sheet-wrap' });
-    const lastLine = el('div', {});
-    const showLast = () => {
-      const le = sections().find((x) => x.id === sec.id)?.last_edit;
-      lastLine.replaceChildren(...(le ? [lastEdited(le.name, le.at)] : []));
-    };
-    showLast();
-    inner.append(wrap, lastLine);
-    // Honeypot for the whole sheet: hidden from people, often filled in by bots.
-    const trap = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off', class: 'hp', 'aria-hidden': 'true' });
-    inner.append(trap);
-
-    const say = (msg, err) => {
-      status.textContent = msg;
-      status.classList.toggle('err', !!err);
-    };
-
-    const cellInput = (c, value, editable, placeholder) => {
-      let input;
-      if (c.type === 'long') {
-        input = el('textarea', { rows: 1, class: 'cell', spellcheck: 'true' });
-        const grow = () => {
-          input.style.height = 'auto';
-          input.style.height = Math.min(input.scrollHeight, 240) + 'px';
-        };
-        input.addEventListener('focus', grow);
-        input.addEventListener('input', grow);
-        input.addEventListener('blur', () => (input.style.height = ''));
-        if (editable) richEditor(input);
-      } else if (c.type === 'date' && c.time) {
-        // Date with an optional time: stored as "2026-12-10" or "2026-12-10 18:00".
-        const [d, tm] = String(value || '').split(' ');
-        input = el('input', { class: 'cell cell-date', type: 'date', value: d || '' });
-        const time = el('input', { class: 'cell-time', type: 'time', value: tm || '', 'aria-label': t('Time (optional)'), title: t('Time (optional)') });
-        if (!editable) time.readOnly = true;
-        input._value = () => (input.value ? input.value + (time.value ? ' ' + time.value : '') : '');
-        input.dataset.key = c.key;
-        input.setAttribute('aria-label', c.label);
-        if (!editable) input.readOnly = true;
-        return el('span', { class: 'cell-pair' }, input, time);
-      } else {
-        input = el('input', { class: 'cell', type: c.type === 'date' ? 'date' : 'text', inputmode: c.type === 'url' || c.type === 'image' ? 'url' : c.type === 'email' ? 'email' : null });
-        if ((c.type === 'tags' || c.type === 'link') && editable) attachPicker(input, c);
-        if (c.type === 'image' && editable) {
-          input.placeholder = admin ? t('Image link, or upload') : t('Image link (https://…)');
-          input.value = value || '';
-          input.dataset.key = c.key;
-          input.setAttribute('aria-label', c.label);
-          if (!admin) return input;
-          const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
-          file.addEventListener('change', async () => {
-            if (!file.files[0]) return;
-            say(t('Uploading…'));
-            try {
-              input.value = await uploadFile(file.files[0]);
-              say('');
-              input.focus();
-            } catch (ex) {
-              say(ex.message, true);
-            }
-          });
-          return el('span', { class: 'cell-pair' }, input, file, el('button', { type: 'button', class: 'cell-btn', title: t('Upload an image'), 'aria-label': t('Upload an image'), onclick: () => file.click() }, svg(ICON.plus, 'width="12" height="12"')));
-        }
-      }
-      input.value = c.auto && c.key === 'source' ? sourceLabel(sec, value) : value || '';
-      input.dataset.key = c.key;
-      input.setAttribute('aria-label', c.label);
-      if (placeholder) input.placeholder = placeholder;
-      if (!editable) input.readOnly = true;
-      return input;
-    };
-
-    // Save one row when the cursor leaves it.
-    const watchRow = (tr, entry) => {
-      const inputs = () => [...tr.querySelectorAll('.cell')];
-      const snapshot = () => JSON.stringify(inputs().map(cellVal));
-      let saved = snapshot();
-      let busy = false;
-      tr.addEventListener('focusout', async (ev) => {
-        if (ev.relatedTarget && tr.contains(ev.relatedTarget)) return;
-        if (busy || snapshot() === saved) return;
-        const data = {};
-        for (const i of inputs()) if (!i.readOnly) data[i.dataset.key] = cellVal(i);
-        if (!entry && !Object.values(data).some((v) => v.trim())) return;
-        const editor_name = await editorName();
-        if (editor_name === undefined) {
-          tr.classList.add('row-error');
-          return say(t('Type your name to save the row.'), true);
-        }
-        nameBox && (nameBox.value = savedName());
-        busy = true;
-        tr.classList.remove('row-error');
-        tr.classList.add('row-saving');
-        say(t('Saving…'));
-        try {
-          const r = entry
-            ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value, editor_name } })
-            : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value, editor_name, human: await humanToken() } });
-          saved = snapshot();
-          tr.classList.remove('row-saving');
-          if (r.pending) {
-            // The new row is not public yet: keep it on screen, marked, until the page is reloaded.
-            tr.classList.add('row-pending');
-            for (const i of inputs()) i.readOnly = true;
-            tr.querySelector('.rownum').textContent = '…';
-            tr.querySelector('.rownum').title = t('Waiting for approval');
-            say(t('Thank you! An admin will look at it soon.'));
-            const fresh = newRow();
-            tr.after(fresh);
-            return;
-          }
-          say(entry ? t('Saved') : t('Added'));
-          const focused = document.activeElement;
-          const at = focused && focused.closest && focused.closest('.sheet-wrap') ? [focused.closest('tr')?.dataset.row, focused.dataset.key] : null;
-          await reload();
-          drawGrid();
-          showLast();
-          // Put the cursor back where it was after the redraw.
-          if (at) {
-            const target = wrap.querySelector(`tr[data-row="${at[0] || 'new'}"] .cell[data-key="${at[1]}"]`) || (!entry && at[0] === 'new' ? wrap.querySelector(`tr[data-row="new"] .cell[data-key="${at[1]}"]`) : null);
-            target?.focus();
-          }
-        } catch (ex) {
-          tr.classList.remove('row-saving');
-          tr.classList.add('row-error');
-          say(ex.message, true);
-        } finally {
-          busy = false;
-        }
-      });
-    };
-
-    const rowTail = (e) => {
-      const td = el('td', { class: 'row-tail' });
-      if (admin && e.pending) td.append(el('button', { class: 'btn primary tiny', type: 'button', onclick: () => approveRow(e) }, t('Approve')));
-      if (canEdit) td.append(iconBtn('close', t('Delete the row'), () => deleteRow(e)));
-      return td;
-    };
-
-    const newRow = () => {
-      const tr = el('tr', { class: 'row-new', 'data-row': 'new' });
-      tr.append(el('td', { class: 'rownum' }, svg(ICON.plus, 'width="12" height="12"')));
-      gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', !c.auto, i === 0 ? addLabel(sec) + '…' : ''))));
-      if (canEdit || admin) tr.append(el('td', { class: 'row-tail' }));
-      watchRow(tr, null);
-      return tr;
-    };
-
-    // Keyboard: Enter moves down a row, like a spreadsheet (Shift+Enter in long text adds a line).
-    wrap.addEventListener('keydown', (ev) => {
-      const cell = ev.target.closest && ev.target.closest('.cell');
-      if (!cell || ev.key !== 'Enter' || (cell.tagName === 'TEXTAREA' && ev.shiftKey)) return;
-      ev.preventDefault();
-      const tr = cell.closest('tr');
-      let next = ev.altKey ? tr.previousElementSibling : tr.nextElementSibling;
-      const target = next && next.querySelector(`.cell[data-key="${cell.dataset.key}"]`);
-      if (target) target.focus();
-      else cell.blur();
-    });
-
-    // Admins: drag a column header to move the column, drag its right edge to change its width.
-    // Both are saved in the table's settings, so everyone sees the same layout.
-    const columnTools = (table) => {
-      if (!table) return;
-      const heads = [...table.querySelectorAll('thead th[data-key]')];
-      let dragKey = null;
-      for (const th of heads) {
-        th.draggable = true;
-        th.addEventListener('dragstart', (ev) => {
-          dragKey = th.dataset.key;
-          th.classList.add('dragging');
-          ev.dataTransfer.effectAllowed = 'move';
-          ev.dataTransfer.setData('text/plain', dragKey);
-        });
-        th.addEventListener('dragend', () => {
-          th.classList.remove('dragging');
-          heads.forEach((h) => h.classList.remove('drop-before', 'drop-after'));
-        });
-        th.addEventListener('dragover', (ev) => {
-          if (!dragKey || dragKey === th.dataset.key) return;
-          ev.preventDefault();
-          const r = th.getBoundingClientRect();
-          const after = ev.clientX > r.left + r.width / 2;
-          heads.forEach((h) => h.classList.remove('drop-before', 'drop-after'));
-          th.classList.add(after ? 'drop-after' : 'drop-before');
-        });
-        th.addEventListener('drop', async (ev) => {
-          ev.preventDefault();
-          const after = th.classList.contains('drop-after');
-          const from = dragKey, to = th.dataset.key;
-          dragKey = null;
-          if (!from || from === to) return;
-          await saveConfig(sec, (x) => {
-            const moving = x.columns.splice(x.columns.findIndex((col) => col.key === from), 1)[0];
-            const at = x.columns.findIndex((col) => col.key === to);
-            x.columns.splice(after ? at + 1 : at, 0, moving);
-          });
-        });
-        const grip = th.querySelector('.col-resize');
-        grip?.addEventListener('pointerdown', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          th.draggable = false;
-          grip.setPointerCapture(ev.pointerId);
-          const x0 = ev.clientX, w0 = th.getBoundingClientRect().width;
-          const cells = [th, ...table.querySelectorAll(`tbody td:nth-child(${[...th.parentNode.children].indexOf(th) + 1})`)];
-          let w = w0;
-          const move = (e2) => {
-            w = Math.max(60, Math.min(800, Math.round(w0 + e2.clientX - x0)));
-            for (const cell of cells) Object.assign(cell.style, { width: w + 'px', minWidth: w + 'px', maxWidth: w + 'px' });
-          };
-          const up = async () => {
-            grip.removeEventListener('pointermove', move);
-            grip.removeEventListener('pointerup', up);
-            th.draggable = true;
-            if (Math.abs(w - w0) > 2) await saveConfig(sec, (x) => { const col = x.columns.find((col) => col.key === th.dataset.key); if (col) col.width = w; });
-          };
-          grip.addEventListener('pointermove', move);
-          grip.addEventListener('pointerup', up);
-        });
-      }
-    };
-
-    const sortVal = (e, key) => (key ? e.row.data[key] || '' : e.row.id);
-    const drawGrid = () => {
-      const list = (idx().bySec.get(sec.id) || []).filter((e) => !e.pending || admin);
-      const q = norm(st.query);
-      let shown = list.filter((e) => !q || q.split(' ').every((w) => norm(gridCols.map((c) => e.row.data[c.key] || '').join(' ')).includes(w)));
-      if (st.sort) {
-        shown = shown.slice().sort((a, b) => {
-          const x = sortVal(a, st.sort), y = sortVal(b, st.sort);
-          const r = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), S.site.lang, { sensitivity: 'base' });
-          return st.desc ? -r : r;
-        });
-      }
-      const th = (c) =>
-        el(
-          'th',
-          { scope: 'col', class: 'col-' + c.type + (st.sort === c.key ? ' sorted' : ''), 'data-key': c.key, style: c.width ? { width: c.width + 'px', minWidth: c.width + 'px', maxWidth: c.width + 'px' } : null },
-          el(
-            'button',
-            {
-              type: 'button',
-              title: t('Sort'),
-              onclick: () => {
-                if (st.sort !== c.key) (st.sort = c.key), (st.desc = false);
-                else if (!st.desc) st.desc = true;
-                else st.sort = null;
-                drawGrid();
-              },
-            },
-            c.label,
-            c.hidden ? el('span', { class: 'muted' }, ' (' + t('private') + ')') : null,
-            st.sort === c.key ? (st.desc ? ' ↓' : ' ↑') : null
-          ),
-          admin ? el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => sheetColumnMenu(e.currentTarget, sec, c) }, svg(caret, 'width="13" height="13"')) : null,
-          admin ? el('span', { class: 'col-resize', title: t('Drag to change the width'), 'aria-hidden': 'true' }) : null
-        );
-      const body = el('tbody');
-      shown.forEach((e, n) => {
-        const locked = !admin && cfg.calendar && e.row.data.source !== 'network'; // admins' events
-        const tr = el('tr', { 'data-row': e.row.id, class: (e.pending ? 'row-pending' : '') + (locked ? ' row-locked' : ''), title: locked ? t('Only admins can change this event.') : null });
-        tr.append(el('td', { class: 'rownum' }, el('a', { href: e.url, title: t('Open "{name}"', { name: e.title }) }, String(n + 1))));
-        for (const c of gridCols) {
-          const privateCell = c.hidden && !admin;
-          tr.append(el('td', { style: c.width ? { width: c.width + 'px', maxWidth: c.width + 'px' } : null }, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending && !c.auto && !locked, privateCell ? t('private') : '')));
-        }
-        if (canEdit || admin) tr.append(locked ? el('td', { class: 'row-tail' }) : rowTail(e));
-        if (canEdit && !e.pending && !locked) watchRow(tr, e);
-        body.append(tr);
-      });
-      if (canAdd && !q) body.append(newRow());
-      wrap.replaceChildren(
-        el(
-          'table',
-          { class: 'sheet' },
-          el(
-            'thead',
-            {},
-            el(
-              'tr',
-              {},
-              el('th', { class: 'rownum' }),
-              gridCols.map(th),
-              canEdit || admin
-                ? el(
-                    'th',
-                    { class: 'row-tail' },
-                    admin
-                      ? el('button', { type: 'button', class: 'add-col', title: t('Add column'), 'aria-label': t('Add column'), onclick: async () => {
-                          const label = await dialog({ title: t('New column'), input: { placeholder: t('Column name') }, confirm: t('Add column') });
-                          if (label) await saveConfig(sec, (x) => x.columns.push({ label, type: 'text', list: true }));
-                        } }, svg(ICON.plus, 'width="14" height="14"'))
-                      : null
-                  )
-                : null
-            )
-          ),
-          body
-        )
-      );
-      if (!shown.length && q) wrap.append(el('p', { class: 'muted' }, t('Nothing matches that search.')));
-      if (admin) columnTools(wrap.querySelector('table.sheet'));
-    };
-    search.addEventListener('input', () => {
-      st.query = search.value;
-      drawGrid();
-    });
-    drawGrid();
-    // Opened from an entry's "Edit in the table": jump to that row and put the cursor in it.
-    const focusRow = new URLSearchParams(location.search).get('row');
-    if (focusRow)
-      requestAnimationFrame(() => {
-        const tr = wrap.querySelector(`tr[data-row="${CSS.escape(focusRow)}"]`);
-        if (!tr) return;
-        tr.classList.add('row-focus');
-        tr.scrollIntoView({ block: 'center' });
-        tr.querySelector('.cell:not([readonly])')?.focus({ preventScroll: true });
-        setTimeout(() => tr.classList.remove('row-focus'), 2500);
-      });
-  }
   // A whole table row or card opens the entry (its name is the real link for keyboards and screen readers).
   document.addEventListener('click', (e) => {
     const row = e.target.closest('tr[data-href], li[data-href]');
@@ -3239,27 +2134,17 @@
     const admin = S.site.admin;
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, e.title));
     const tools = el('div', { class: 'page-tools' });
-    // Rows are edited in the table itself (same columns, shared lists and names as everywhere else).
+    // Rows from the Google Sheet are changed in the sheet; calendar events are edited here by admins.
     if (cfg.sheet) {
       if (sec.sheet_url) tools.append(el('a', { class: 'btn', href: sec.sheet_url, target: '_blank', rel: 'noopener' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in Google Sheets')));
-    } else if (cfg.calendar) {
-      if (admin || (cfg.public_edit && e.row.data.source === 'network')) tools.append(el('a', { class: 'btn', href: e.url + '?edit' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')));
-    } else if (admin || (cfg.public_edit && !e.pending)) tools.append(el('a', { class: 'btn', href: secUrl(sec) + '?sheet=1&row=' + e.row.id }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in the table')));
-    // Rows from the Google Sheet are changed and deleted in the sheet, so there is nothing more to do here.
-    if (admin && !cfg.sheet) {
-      if (e.pending) tools.append(el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')));
+    } else if (admin) {
       tools.append(
-        el('button', { class: 'btn', type: 'button', title: t('More options'), 'aria-label': t('More options'), onclick: (ev) =>
-          showMenu(ev.currentTarget, [
-            { text: t('Change log…'), run: () => changeLog(sec, e) },
-            '-',
-            { text: t('Delete the row'), danger: true, run: () => deleteRow(e) },
-          ]) }, svg(ICON.dots, 'width="16" height="16"'))
+        el('a', { class: 'btn', href: e.url + '?edit' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')),
+        el('button', { class: 'btn', type: 'button', title: t('More options'), 'aria-label': t('More options'), onclick: (ev) => showMenu(ev.currentTarget, [{ text: t('Delete the event'), danger: true, run: () => deleteRow(e) }]) }, svg(ICON.dots, 'width="16" height="16"'))
       );
     }
     head.append(tools);
     inner.append(head);
-    if (e.pending) inner.append(el('p', { class: 'notice' }, t('This row is waiting for an admin to approve it. Only admins can see it.')));
 
     const props = el('dl', { class: 'props' });
     const longs = [];
@@ -3301,9 +2186,6 @@
     if (graphData(e.id, 'local').nodes.length > 1) right.append(renderGraphCard(e.id));
   }
 
-  const cellVal = (i) => (i._value ? i._value() : i.value);
-  // "admins"/"network" in a calendar's "Listed under" column, shown with the calendar's own names.
-  const sourceLabel = (sec, v) => (v === 'network' ? sec.config.network_label || t('Related events') : v ? sec.config.admin_label || t('Events') : '');
   // Dates may carry a time: "2026-12-10 18:00".
   const parseWhen = (v) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/.exec(String(v || '').trim());
@@ -3342,24 +2224,11 @@
     inner.append(el('ul', { class: 'plain-list' }, items.map((x) => el('li', {}, el('a', { href: x.url }, x.value), el('span', { class: 'muted' }, ' · ' + x.entries.size)))));
   }
 
-  // ---------- add / edit a row
-  async function approveRow(e) {
-    try {
-      await api('rows/' + e.row.id + '/approve', { method: 'POST' });
-      await reload();
-      toast(t('Approved'));
-      render();
-    } catch (ex) {
-      toast(ex.message, true);
-    }
-  }
   async function deleteRow(e) {
-    const ok = await confirmDlg(t('Delete "{name}"?', { name: e.title }), S.site.admin ? t('The row is removed. You can undo this in the change log.') : t('The row is removed for everyone. Admins can bring it back if it was a mistake.'), t('Delete'), true);
+    const ok = await confirmDlg(t('Delete "{name}"?', { name: e.title }), t('The event is deleted for good.'), t('Delete'), true);
     if (!ok) return;
     try {
-      const editor_name = await editorName();
-      if (editor_name === undefined) return;
-      await api('rows/' + e.row.id, { method: 'DELETE', body: { editor_name } });
+      await api('rows/' + e.row.id, { method: 'DELETE' });
     } catch (ex) {
       return toast(ex.message, true);
     }
@@ -3368,7 +2237,7 @@
     else render();
   }
 
-  // ---------- sections: new, table menu, table settings
+  // ---------- new menu items and the table menu
   // Link a table to a tab of the site's Google Sheet (the tab's address holds its id after #gid=).
   async function linkTab(sec) {
     const v = await dialog({ title: t('Link a Google Sheet tab'), text: t('Open the tab in Google Sheets and paste its address here (it ends with #gid= and a number).'), input: { value: sec.sheet_url || '', placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' }, confirm: t('Save') });
@@ -3419,16 +2288,6 @@
     }
   }
 
-  const renameItem = (sec) => ({
-    text: t('Rename…'),
-    run: async () => {
-      const name = await dialog({ title: t('Rename the section'), input: { value: sec.name }, confirm: t('Save') });
-      if (!name || name === sec.name) return;
-      await api('sections/' + sec.id, { method: 'PATCH', body: { name } });
-      await reload();
-      render();
-    },
-  });
 
   const deleteTableItem = (sec, label, text) => ({
     text: label,
@@ -3444,7 +2303,6 @@
   });
 
   function tableMenu(anchor, sec) {
-    const all = sections();
     if (sec.config.sheet)
       return showMenu(anchor, [
         sec.sheet_url && !sec.sheet_error
@@ -3471,32 +2329,7 @@
         },
       ]);
     // Calendars: events are added and edited on the calendar page itself.
-    if (sec.config.calendar)
-      return showMenu(anchor, [
-        { text: t('Change log…'), run: () => changeLog(sec) },
-        { text: t('Download as CSV'), run: () => exportCsv(sec) },
-        '-',
-        '-',
-        deleteTableItem(sec, t('Delete the calendar'), t('The calendar and all its {n} events are deleted for good. Type the name of the calendar to confirm.')),
-      ]);
-    showMenu(anchor, [
-      { text: t('Table settings…'), run: () => tableSettings(sec) },
-      { text: t('Show as a plain list'), check: sec.config.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
-      {
-        text: t('Search box text…'),
-        run: async () => {
-          const v = await dialog({ title: t('Search box text'), input: { value: sec.config.search_placeholder || t('Search…') }, confirm: t('Save') });
-          if (v) await saveConfig(sec, (x) => (x.search_placeholder = v));
-        },
-      },
-      { text: t('Change log…'), run: () => changeLog(sec) },
-      '-',
-      { text: t('Import CSV…'), run: () => importCsv(sec) },
-      { text: t('Download as CSV'), run: () => exportCsv(sec) },
-      '-',
-      '-',
-      deleteTableItem(sec, t('Delete the table'), t('The table and all its {n} rows are deleted for good. Download a CSV first if you may need them. Type the name of the table to confirm.')),
-    ]);
+    showMenu(anchor, [deleteTableItem(sec, t('Delete the calendar'), t('The calendar and all its {n} events are deleted for good. Type the name of the calendar to confirm.'))]);
   }
 
   const COLUMN_TYPES = () => [
@@ -3510,310 +2343,8 @@
     { value: 'image', label: t('Image') },
   ];
 
-  function tableSettings(sec) {
-    const cfg = JSON.parse(JSON.stringify(sec.config || {}));
-    cfg.columns = cfg.columns || [];
-    const dlg = el('dialog', { class: 'dlg dlg-xl' });
-    const err = el('div', { class: 'err' });
-    const name = el('input', { value: sec.name, required: true });
-    const intro = el('textarea', { rows: 3, placeholder: t('Optional text above the table. Markdown and [[links]] work.') });
-    intro.value = cfg.intro || '';
-    const addLabel = el('input', { value: cfg.add_label || '', placeholder: t('Add') });
-    const check = (label, on, hint) => {
-      const box = el('input', { type: 'checkbox' });
-      box.checked = !!on;
-      return [box, el('label', { class: 'check-row' }, box, el('span', {}, label, hint ? el('small', {}, hint) : null))];
-    };
-    const [pubAdd, pubAddRow] = check(t('Visitors can add rows'), cfg.public_add, t('Anyone can add a row through a form, within the limits in Settings.'));
-    const [approval, approvalRow] = check(t('New rows need approval'), cfg.approval, t('Rows from visitors are hidden until an admin approves them.'));
-    const [pubEdit, pubEditRow] = check(t('Visitors can edit rows'), cfg.public_edit, t('Like an open spreadsheet. Every change is logged and can be undone.'));
 
-    const colBox = el('div', { class: 'col-editor' });
-    const titleSel = el('select');
-    const groupBox = el('div', { class: 'group-pick' });
-    const others = tables().filter((x) => x.id !== sec.id || true);
-    const drawCols = () => {
-      colBox.replaceChildren(
-        el('div', { class: 'col-row col-head' }, el('span', {}, t('Column')), el('span', {}, t('Type')), el('span', { title: t('Must be filled in') }, t('Required')), el('span', { title: t('Only admins can see it') }, t('Private')), el('span'))
-      );
-      cfg.columns.forEach((c, i) => {
-        const label = el('input', { value: c.label, 'aria-label': t('Column name'), oninput: (e) => (c.label = e.target.value) });
-        const type = el('select', { 'aria-label': t('Type'), onchange: (e) => { c.type = e.target.value; drawCols(); } }, COLUMN_TYPES().map((o) => el('option', { value: o.value, selected: o.value === c.type }, o.label)));
-        const tick = (key) => {
-          const b = el('input', { type: 'checkbox', onchange: (e) => (c[key] = e.target.checked) });
-          b.checked = !!c[key];
-          return b;
-        };
-        const row = el(
-          'div',
-          { class: 'col-row' },
-          label,
-          type,
-          tick('required'),
-          tick('hidden'),
-          el(
-            'span',
-            { class: 'col-btns' },
-            iconBtn('chev', t('Move down'), () => {
-              if (i < cfg.columns.length - 1) [cfg.columns[i], cfg.columns[i + 1]] = [cfg.columns[i + 1], cfg.columns[i]];
-              drawCols();
-            }, 'rot90'),
-            iconBtn('close', t('Remove column'), () => {
-              cfg.columns.splice(i, 1);
-              drawCols();
-            })
-          )
-        );
-        colBox.append(row);
-        if (c.type === 'link')
-          colBox.append(
-            el(
-              'div',
-              { class: 'col-sub' },
-              t('Links to'),
-              ' ',
-              el(
-                'select',
-                { onchange: (e) => (c.link_to = parseInt(e.target.value, 10)) },
-                el('option', { value: '' }, '—'),
-                others.map((o) => el('option', { value: o.id, selected: o.id === c.link_to }, o.name))
-              )
-            )
-          );
-      });
-      colBox.append(
-        el('button', { class: 'btn', type: 'button', onclick: () => { cfg.columns.push({ key: '', label: t('New column'), type: 'text', list: false }); drawCols(); } }, svg(ICON.plus, 'width="14" height="14"'), t('Add column'))
-      );
-      // Title column and grouping choices follow the column list.
-      titleSel.replaceChildren(...cfg.columns.map((c) => el('option', { value: c.key || c.label, selected: (c.key || c.label) === cfg.title }, c.label)));
-      groupBox.replaceChildren(
-        ...[{ key: '', label: t('Alphabetically') }, ...cfg.columns.filter((c) => ['text', 'tags', 'link'].includes(c.type))].map((c) => {
-          const key = c.key === '' ? '' : c.key || c.label;
-          const b = el('input', { type: 'checkbox', onchange: (e) => {
-            cfg.groups = (cfg.groups || []).filter((g) => g !== key);
-            if (e.target.checked) cfg.groups.push(key);
-          } });
-          b.checked = (cfg.groups || []).includes(key);
-          return el('label', { class: 'check-inline' }, b, c.label);
-        })
-      );
-    };
-    drawCols();
 
-    const field = (label, input, hint) => el('div', { class: 'field' }, el('label', {}, label), input, hint ? el('small', {}, hint) : null);
-    const form = el(
-      'form',
-      {
-        onsubmit: async (e) => {
-          e.preventDefault();
-          err.textContent = '';
-          // New columns get their key from the label on the server; keep the title/group choices pointing at them.
-          for (const c of cfg.columns) if (!c.key) c.key = slugText(c.label).replace(/-/g, '_');
-          const tsel = titleSel.value;
-          cfg.title = cfg.columns.find((c) => c.key === tsel || c.label === tsel)?.key || cfg.columns[0]?.key;
-          cfg.groups = (cfg.groups || []).map((g) => (g === '' ? '' : cfg.columns.find((c) => c.key === g || c.label === g)?.key)).filter((g) => g !== undefined);
-          const body = {
-            name: name.value,
-            config: { ...cfg, intro: intro.value, add_label: addLabel.value, public_add: pubAdd.checked, public_edit: pubEdit.checked, approval: approval.checked },
-          };
-          try {
-            const r = await api('sections/' + sec.id, { method: 'PATCH', body });
-            dlg.close();
-            await reload();
-            navigate('/' + r.slug, { replace: true });
-            toast(t('Settings saved'));
-          } catch (ex) {
-            err.textContent = ex.message;
-          }
-        },
-      },
-      el('h3', {}, t('Table settings')),
-      field(t('Name'), name),
-      field(t('Text above the table'), intro),
-      el('h4', { class: 'settings-sub' }, t('Columns')),
-      el('p', { class: 'settings-intro' }, t('Renaming a column keeps its data. Removing a column hides its data; add it back with the same name to see it again.')),
-      colBox,
-      field(t('Name column'), titleSel, t('Names each row: its page title, and what [[links]] match.')),
-      el('h4', { class: 'settings-sub' }, t('Visitors')),
-      pubAddRow,
-      approvalRow,
-      pubEditRow,
-      field(t('Text on the add button'), addLabel),
-      err,
-      el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
-    );
-    dlg.append(el('div', { class: 'dlg-body' }, form));
-    dlg.addEventListener('close', () => dlg.remove());
-    document.body.append(dlg);
-    dlg.showModal();
-  }
-
-  // ---------- change log and undo
-  async function changeLog(sec, onlyEntry = null) {
-    let list;
-    try {
-      list = await api('changes?section=' + sec.id);
-    } catch (ex) {
-      return toast(ex.message, true);
-    }
-    if (onlyEntry) list = list.filter((c) => c.row_id === onlyEntry.row.id);
-    const dlg = el('dialog', { class: 'dlg dlg-wide' });
-    const titleOf = (c) => {
-      const d = (c.after && c.after.data) || (c.before && c.before.data) || {};
-      return d[sec.config.title] || '#' + c.row_id;
-    };
-    const ACTION = { add: t('added'), edit: t('edited'), delete: t('deleted'), approve: t('approved'), undo: t('undid a change to') };
-    const diff = (c) => {
-      const a = (c.before && c.before.data) || {};
-      const b = (c.after && c.after.data) || {};
-      if (c.action !== 'edit' && c.action !== 'undo') return '';
-      return cols(sec)
-        .filter((col) => (a[col.key] || '') !== (b[col.key] || ''))
-        .map((col) => `${col.label}: "${(a[col.key] || '').slice(0, 60)}" → "${(b[col.key] || '').slice(0, 60)}"`)
-        .join('; ');
-    };
-    const body = el('div', { class: 'log-list' });
-    const draw = () => {
-      body.replaceChildren();
-      if (!list.length) body.append(el('p', { class: 'muted' }, t('No changes yet.')));
-      for (const c of list) {
-        const who = c.by_admin || t('Visitor {id}', { id: (c.visitor || '').slice(0, 6) });
-        body.append(
-          el(
-            'div',
-            { class: 'log-row' + (c.undone ? ' undone' : '') },
-            el('div', { class: 'log-main' }, el('small', { class: 'muted' }, formatDate(c.at) + ' ' + String(c.at).slice(11, 16)), el('div', {}, el('b', {}, who), ' ', ACTION[c.action] || c.action, ' ', el('i', {}, titleOf(c))), diff(c) ? el('small', { class: 'log-diff' }, diff(c)) : null),
-            el(
-              'div',
-              { class: 'log-btns' },
-              c.undone || c.action === 'undo'
-                ? el('small', { class: 'muted' }, c.undone ? t('undone') : '')
-                : el('button', { class: 'btn', type: 'button', onclick: async () => {
-                    try {
-                      await api('changes/' + c.id + '/undo', { method: 'POST' });
-                      c.undone = true;
-                      draw();
-                      await reload();
-                      toast(t('Undone'));
-                    } catch (ex) {
-                      toast(ex.message, true);
-                    }
-                  } }, t('Undo')),
-              c.visitor && !c.undone
-                ? el('button', { class: 'btn danger', type: 'button', title: t('Undo every change this visitor made, in all tables'), onclick: async () => {
-                    const ok = await confirmDlg(t('Undo everything from this visitor?'), t('Every change by visitor {id} is undone, newest first.', { id: c.visitor.slice(0, 6) }), t('Undo all'), true);
-                    if (!ok) return;
-                    const r = await api('changes/undo-visitor', { method: 'POST', body: { visitor: c.visitor } });
-                    dlg.close();
-                    await reload();
-                    render();
-                    toast(t('{n} changes undone', { n: r.undone }));
-                  } }, t('Undo all from visitor'))
-                : null
-            )
-          )
-        );
-      }
-    };
-    draw();
-    dlg.append(
-      el(
-        'div',
-        { class: 'dlg-body' },
-        el('h3', {}, onlyEntry ? t('Changes to "{name}"', { name: onlyEntry.title }) : t('Change log: {name}', { name: sec.name })),
-        el('p', { class: 'settings-intro' }, t('Every addition, edit and deletion, newest first. Undo puts a row back the way it was before that change.')),
-        body,
-        el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); render(); } }, t('Close')))
-      )
-    );
-    dlg.addEventListener('close', () => dlg.remove());
-    document.body.append(dlg);
-    dlg.showModal();
-  }
-
-  // ---------- CSV import / export (moving from a spreadsheet, and backups)
-  function parseCSV(text) {
-    const rows = [];
-    let row = [];
-    let cell = '';
-    let q = false;
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      if (q) {
-        if (c === '"') {
-          if (text[i + 1] === '"') {
-            cell += '"';
-            i++;
-          } else q = false;
-        } else cell += c;
-      } else if (c === '"') q = true;
-      else if (c === ',') {
-        row.push(cell);
-        cell = '';
-      } else if (c === '\n' || c === '\r') {
-        if (c === '\r' && text[i + 1] === '\n') i++;
-        row.push(cell);
-        rows.push(row);
-        row = [];
-        cell = '';
-      } else cell += c;
-    }
-    if (cell !== '' || row.length) {
-      row.push(cell);
-      rows.push(row);
-    }
-    return rows.filter((r) => r.some((x) => x.trim()));
-  }
-
-  function importCsv(sec) {
-    const input = el('input', { type: 'file', accept: '.csv,text/csv', style: { display: 'none' } });
-    input.addEventListener('change', async () => {
-      const file = input.files[0];
-      input.remove();
-      if (!file) return;
-      const rows = parseCSV(await file.text());
-      // The header row is the first row whose cells match column names (spreadsheets often have an instruction row first).
-      const names = cols(sec).map((c) => norm(c.label));
-      let h = rows.findIndex((r) => r.filter((x) => names.includes(norm(x))).length >= 1);
-      if (h < 0) return toast(t('No column names in the file match this table. Rename the columns to match first.'), true);
-      const header = rows[h].map((x) => cols(sec).find((c) => norm(c.label) === norm(x) || c.key === norm(x))?.key || null);
-      const data = rows.slice(h + 1).map((r) => Object.fromEntries(header.map((k, i) => [k, r[i] || '']).filter(([k]) => k)));
-      const matched = header.filter(Boolean).length;
-      const ok = await confirmDlg(
-        t('Import {n} rows?', { n: data.length }),
-        t('{m} of the file’s {c} columns match this table and will be imported; the rest are skipped. Rows without a name are skipped.', { m: matched, c: header.length }),
-        t('Import')
-      );
-      if (!ok) return;
-      let added = 0;
-      let skipped = 0;
-      try {
-        for (let i = 0; i < data.length; i += 200) {
-          const r = await api('tables/' + sec.id + '/import', { method: 'POST', body: { rows: data.slice(i, i + 200) } });
-          added += r.added;
-          skipped += r.skipped;
-        }
-      } catch (ex) {
-        toast(ex.message, true);
-      }
-      await reload();
-      render();
-      toast(t('{a} rows imported, {s} skipped', { a: added, s: skipped }));
-    });
-    document.body.append(input);
-    input.click();
-  }
-
-  function exportCsv(sec) {
-    const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-    const lines = [cols(sec).map((c) => q(c.label)).join(',')];
-    for (const e of idx().bySec.get(sec.id) || []) lines.push(cols(sec).map((c) => q(e.row.data[c.key])).join(','));
-    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const a = el('a', { href: URL.createObjectURL(blob), download: slugText(sec.name) + '.csv' });
-    document.body.append(a);
-    a.click();
-    a.remove();
-  }
 
   // ================================================================ page history and recently deleted
   async function showHistory(p) {
