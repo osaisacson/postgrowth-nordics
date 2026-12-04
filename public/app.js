@@ -1184,6 +1184,7 @@
     const footer = el('input', { value: s.footer || '' });
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
     const gsheet = el('input', { value: s.google_sheet || '', placeholder: 'https://docs.google.com/spreadsheets/d/…', autocomplete: 'off' });
+    const visitorWrites = tables().some((x) => !x.config.sheet && (x.config.public_add || x.config.public_edit));
     const tsKey = el('input', { value: s.turnstile_site_key || '', placeholder: '0x4AAAA…', autocomplete: 'off' });
     const tsSecret = el('input', { type: 'password', placeholder: s.turnstile_secret_set ? t('•••••••• (saved, leave empty to keep)') : '0x4AAAA…', autocomplete: 'new-password' });
     const lim = s.limits || {};
@@ -1258,6 +1259,8 @@
       field(t('Footer'), footer, t('Shown at the bottom of every page, e.g. a contact address. Optional.')),
       field(t('Google Sheet'), gsheet, t('The open Google Sheet that holds the tables, one tab per table. Share it as "Anyone with the link can edit" so people can add themselves.')),
       field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
+      // Limits and the human check only matter where visitors change things on the site itself (not in the Google Sheet).
+      ...(visitorWrites ? [
       el('h4', { class: 'settings-sub' }, t('Limits')),
       el('p', { class: 'settings-intro' }, t('Protect the site from floods of rows. When a limit is reached, visitors are told to try later; admins are never limited. The site runs on Cloudflare’s free plan, which stops rather than charges when its own limits are reached.')),
       el('div', { class: 'limit-grid' },
@@ -1271,7 +1274,8 @@
       el('h4', { class: 'settings-sub' }, t('Human check')),
       el('p', { class: 'settings-intro' }, t('Cloudflare Turnstile checks that visitors are human before they add something new, usually without them noticing. It is free. Create a widget at dash.cloudflare.com → Turnstile for this site’s address, then paste its two keys here. Leave empty to turn the check off.')),
       field(t('Site key'), tsKey),
-      field(t('Secret key'), tsSecret, t('Stored in the site’s database and never shown to visitors.')),
+      field(t('Secret key'), tsSecret, t('Stored in the site’s database and never shown to visitors.'))
+      ] : []),
       el('h4', { class: 'settings-sub' }, t('Email')),
       el('p', { class: 'settings-intro' }, t('Used to send invitations and password resets. Fill in your email provider’s SMTP details.')),
       field(t('Sender address'), from, t('The address emails are sent from.')),
@@ -2242,11 +2246,13 @@
   };
   // Columns hidden in the view for one group button. Until an admin hides something there, a grouping
   // uses the alphabetical view's choice, and that one starts from the columns not marked "list".
+  // Columns left out of the table: the ones an admin hid, and the column the rows are grouped by
+  // (its value is already the group heading). Hidden columns still show on each row's page.
   function hiddenIn(sec, g) {
-    const v = sec.config.views || {};
-    if (v[g] && Array.isArray(v[g].hidden)) return new Set(v[g].hidden);
-    if (v[''] && Array.isArray(v[''].hidden)) return new Set(v[''].hidden);
-    return new Set(cols(sec).filter((c) => !c.list && c.key !== sec.config.title).map((c) => c.key));
+    const out = new Set(cols(sec).filter((c) => !c.list && c.key !== sec.config.title).map((c) => c.key));
+    const gc = g && colOf(sec, g);
+    if (gc && gc.key !== sec.config.title) out.add(gc.key);
+    return out;
   }
   const asBadges = (c) => (c.display ? c.display === 'badges' : c.type === 'tags' || c.type === 'link');
 
@@ -2331,15 +2337,15 @@
         )
       );
     // Admins: columns hidden in this view, one click to show them again.
-    const hiddenCols = admin ? visibleCols(sec).filter((c) => hidden.has(c.key)) : [];
+    const hiddenCols = admin ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey && !c.auto) : [];
     if (hiddenCols.length)
       inner.append(
         el(
           'div',
           { class: 'hidden-cols' },
-          el('span', { class: 'muted' }, t('Hidden here:')),
+          el('span', { class: 'muted' }, t('Hidden columns:')),
           hiddenCols.map((c) =>
-            el('button', { type: 'button', class: 'chip-btn', title: t('Show "{name}" in this view', { name: c.label }), onclick: () => setHidden(sec, groupKey, c.key, false) }, svg(ICON.plus, 'width="11" height="11"'), c.label)
+            el('button', { type: 'button', class: 'chip-btn', title: t('Show "{name}" in the table', { name: c.label }), onclick: () => setHidden(sec, c.key, false) }, svg(ICON.plus, 'width="11" height="11"'), c.label)
           )
         )
       );
@@ -2349,7 +2355,7 @@
 
     const th = (c) => {
       const cell = el('th', { scope: 'col' }, el('span', {}, c.label));
-      if (admin) cell.append(el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => viewColumnMenu(e.currentTarget, sec, c, groupKey) }, svg(caret, 'width="13" height="13"')));
+      if (admin) cell.append(el('button', { type: 'button', class: 'col-caret', title: t('Column options'), 'aria-label': t('Column options'), onclick: (e) => viewColumnMenu(e.currentTarget, sec, c) }, svg(caret, 'width="13" height="13"')));
       return cell;
     };
     const draw = () => {
@@ -2642,28 +2648,56 @@
     if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
   }
 
-  function setHidden(sec, g, key, hide) {
-    const cur = hiddenIn(sec, g);
-    if (hide) cur.add(key);
-    else cur.delete(key);
-    return saveConfig(sec, (cfg) => {
-      cfg.views = cfg.views || {};
-      cfg.views[g] = { ...(cfg.views[g] || {}), hidden: [...cur] };
+  const setHidden = (sec, key, hide) =>
+    saveConfig(sec, (cfg) => {
+      cfg.columns.find((y) => y.key === key).list = !hide;
+      cfg.views = {};
     });
-  }
 
   // The caret on a column in the view: how it shows, hiding, and group buttons.
-  function viewColumnMenu(anchor, sec, c, g) {
+  function viewColumnMenu(anchor, sec, c) {
     const cfg = sec.config;
     const inGroups = (cfg.groups || []).includes(c.key);
     const canGroup = ['text', 'tags', 'link', 'date'].includes(c.type);
-    const groupName = g ? colOf(sec, g)?.label || g : t('Alphabetically');
+    // Moving steps past columns hidden in the table, so each move is visible.
+    const i = cfg.columns.findIndex((x) => x.key === c.key);
+    const shown = (x) => (x.list || x.key === cfg.title) && !x.auto && !x.hidden;
+    let left = i - 1, right = i + 1;
+    while (left >= 0 && !shown(cfg.columns[left])) left--;
+    while (right < cfg.columns.length && !shown(cfg.columns[right])) right++;
+    const move = (to) =>
+      saveConfig(sec, (x) => {
+        const [col] = x.columns.splice(i, 1);
+        x.columns.splice(to, 0, col);
+      });
+    const types = COLUMN_TYPES().filter((o) => o.value !== 'image');
     showMenu(anchor, [
-      { label: c.label },
-      { text: t('Show as text'), check: !asBadges(c), run: () => saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).display = 'text')) },
-      { text: t('Show as badges'), check: asBadges(c), run: () => saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).display = 'badges')) },
+      { label: cfg.sheet && c.column && c.column !== c.label ? t('{name} (in the sheet: {column})', { name: c.label, column: c.column }) : c.label },
+      {
+        text: cfg.sheet ? t('Name on the site…') : t('Rename…'),
+        run: async () => {
+          const v = await dialog({ title: cfg.sheet ? t('Name on the site') : t('Rename column'), text: cfg.sheet ? t('The column keeps its name in the Google Sheet ("{name}"). This is the name visitors see here.', { name: c.column || c.label }) : '', input: { value: c.label }, confirm: t('Save') });
+          if (v) await saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).label = v));
+        },
+      },
+      {
+        text: t('Type: {type}…', { type: (types.find((o) => o.value === c.type) || { label: c.type }).label }),
+        run: async () => {
+          const v = await dialog({ title: t('Type of "{name}"', { name: c.label }), text: t('How the values show on the site. The sheet is not changed.'), select: { options: types, value: c.type }, confirm: t('Save') });
+          if (!v || v === c.type) return;
+          if (v !== 'link') return saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).type = v));
+          const others = tables().filter((x) => x.id !== sec.id);
+          if (!others.length) return toast(t('There is no other table to link to yet.'), true);
+          const to = await dialog({ title: t('Link to which table?'), text: t('Values that match the name of a row in that table become links to it.'), select: { options: others.map((x) => ({ value: String(x.id), label: x.name })), value: String(c.link_to || others[0].id) }, confirm: t('Save') });
+          if (to) await saveConfig(sec, (x) => { const col = x.columns.find((y) => y.key === c.key); col.type = 'link'; col.link_to = parseInt(to, 10); });
+        },
+      },
+      ...(['tags', 'link', 'text'].includes(c.type) ? [{ text: t('Show as badges'), check: asBadges(c), run: () => saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).display = asBadges(c) ? 'text' : 'badges')) }] : []),
       '-',
-      ...(c.key === cfg.title ? [] : [{ text: t('Hide when grouped by {name}', { name: groupName }), run: () => setHidden(sec, g, c.key, true) }]),
+      ...(c.key !== cfg.title ? [{ text: t('Hide in the table'), run: () => setHidden(sec, c.key, true) }] : []),
+      ...(left >= 0 ? [{ text: t('Move left'), run: () => move(left) }] : []),
+      ...(right < cfg.columns.length ? [{ text: t('Move right'), run: () => move(right) }] : []),
+      '-',
       ...(canGroup
         ? [
             {
@@ -2682,31 +2716,7 @@
       ...(inGroups && (cfg.groups || [])[0] !== c.key ? [{ text: t('Make it the first group button'), run: () => saveConfig(sec, (x) => (x.groups = [c.key, ...x.groups.filter((k) => k !== c.key)])) }] : []),
       ...(c.key !== cfg.title ? [{ text: t('Use as the name of each row'), run: () => saveConfig(sec, (x) => (x.title = c.key)) }] : []),
       '-',
-      ...(cfg.sheet
-        ? [
-            {
-              text: t('Name on the site…'),
-              run: async () => {
-                const v = await dialog({ title: t('Name on the site'), text: t('The column keeps its name in the Google Sheet ("{name}"). This is the name visitors see here.', { name: c.column || c.label }), input: { value: c.label }, confirm: t('Save') });
-                if (v) await saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).label = v));
-              },
-            },
-            { label: t('Type') },
-            ...COLUMN_TYPES().filter((o) => o.value !== 'image').map((o) => ({
-              text: o.label,
-              check: c.type === o.value,
-              run: async () => {
-                if (o.value !== 'link') return saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).type = o.value));
-                const others = tables().filter((x) => x.id !== sec.id);
-                if (!others.length) return toast(t('There is no other table to link to yet.'), true);
-                const v = await dialog({ title: t('Link to which table?'), select: { options: others.map((x) => ({ value: String(x.id), label: x.name })), value: String(c.link_to || others[0].id) }, confirm: t('Save') });
-                if (v) await saveConfig(sec, (x) => { const col = x.columns.find((y) => y.key === c.key); col.type = 'link'; col.link_to = parseInt(v, 10); });
-              },
-            })),
-            '-',
-            { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
-          ]
-        : [{ text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') }]),
+      cfg.sheet ? { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') } : { text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') },
     ]);
   }
 
