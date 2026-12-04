@@ -714,7 +714,6 @@
           el('button', { type: 'button', onclick: manageAdmins }, t('Admins')),
           S.site.settings.google_sheet ? null : el('button', { type: 'button', onclick: () => navigate('/lists') }, t('Shared lists')),
           el('button', { type: 'button', onclick: showTrash }, t('Recently deleted')),
-          el('button', { type: 'button', onclick: myAccount }, t('My account')),
           el('button', { type: 'button', onclick: siteSettings }, t('Settings')),
           el('button', { type: 'button', onclick: logout }, t('Log out'))
         )
@@ -1359,16 +1358,9 @@
       field(t('Site key'), tsKey),
       field(t('Secret key'), tsSecret, t('Stored in the site’s database and never shown to visitors.'))
       ] : []),
-      el('h4', { class: 'settings-sub' }, t('Email')),
-      el('p', { class: 'settings-intro' }, t('Used to send invitations and password resets. Fill in your email provider’s SMTP details.')),
-      field(t('Sender address'), from, t('The address emails are sent from.')),
-      field(t('SMTP server'), host),
-      field(t('Port'), port, t('Usually 465.')),
-      field(t('Username'), user),
-      field(t('Password'), pass, t('For Gmail: create an app password in your Google account. Stored in the site’s database.')),
-      testNote,
+      // Email (password reset links) is not offered for now: admins set each other's passwords under Admins.
       err,
-      el('div', { class: 'actions' }, testBtn, el('span', { style: { flex: 1 } }), el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
+      el('div', { class: 'actions' }, el('span', { style: { flex: 1 } }), el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', type: 'submit' }, t('Save')))
     );
     dlg.append(el('div', { class: 'dlg-body' }, form));
     dlg.addEventListener('close', () => dlg.remove());
@@ -1564,7 +1556,7 @@
       return [...b].map((x) => words[x % words.length]).join('').replace(/(.{4})(?=.)/g, '$1-');
     };
     const setPassword = async (a) => {
-      const pw = await dialog({ title: t('New password for {email}', { email: a.email }), text: t('At least 8 characters. Send it to the person yourself; they can change it under My account.'), input: { value: makePassword() }, confirm: t('Save') });
+      const pw = await dialog({ title: t('New password for {email}', { email: a.email }), text: t('At least 8 characters. Send it to the person yourself; they can change it under Admins.'), input: { value: makePassword() }, confirm: t('Save') });
       if (!pw) return;
       try {
         await api('admins/' + encodeURIComponent(a.email) + '/password', { method: 'POST', body: { password: pw } });
@@ -1583,6 +1575,23 @@
             el(
               'div',
               { class: 'admin-actions' },
+              // Your own account: your name (shown as "Last edited by") and your password.
+              a.email === data.me
+                ? el('button', { class: 'btn', type: 'button', onclick: async () => {
+                    dlg.close();
+                    const v = await dialog({ title: t('Your name'), text: t('Shown as "Last edited by" on pages you change.'), input: { value: a.name || '' }, confirm: t('Save') });
+                    if (v) {
+                      try {
+                        await api('account', { method: 'PATCH', body: { name: v } });
+                        toast(t('Saved'));
+                      } catch (ex) {
+                        toast(ex.message, true);
+                      }
+                    }
+                    manageAdmins();
+                  } }, t('Your name…'))
+                : null,
+              a.email === data.me ? el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); changePassword(); } }, t('Change password')) : null,
               a.email === data.me ? null : el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); setPassword(a).then(manageAdmins); } }, t('Set password…')),
               a.email === data.me
                 ? null
@@ -1668,64 +1677,6 @@
     nameIn.focus();
   }
 
-  // My account: personal settings for the admin who is logged in.
-  async function myAccount() {
-    let a;
-    try {
-      a = await api('account');
-    } catch (ex) {
-      return toast(ex.message, true);
-    }
-    const dlg = el('dialog', { class: 'dlg dlg-wide' });
-    const box = el('input', { type: 'checkbox' });
-    box.checked = a.notify;
-    const nameIn = el('input', { id: 'acct-name', type: 'text', value: a.name || '', placeholder: a.email.split('@')[0], maxlength: 60 });
-    nameIn.addEventListener('change', async () => {
-      try {
-        await api('account', { method: 'PATCH', body: { name: nameIn.value } });
-        toast(t('Saved'));
-      } catch (ex) {
-        toast(ex.message, true);
-      }
-    });
-    const note = el('small', {});
-    const setNote = () =>
-      note.replaceChildren(
-        a.email_configured
-          ? t('You get an email when someone adds, edits or deletes a row in any table (not for your own changes). Changes close together come in one email, at most 40 a day.')
-          : t('Email is not set up for this site yet, so nothing can be sent. Fill in Settings → Email first.')
-      );
-    setNote();
-    box.addEventListener('change', async () => {
-      try {
-        await api('account', { method: 'PATCH', body: { notify: box.checked } });
-        toast(box.checked ? t('You will get an email about changes') : t('Change emails turned off'));
-      } catch (ex) {
-        box.checked = !box.checked;
-        toast(ex.message, true);
-      }
-    });
-    dlg.append(
-      el(
-        'div',
-        { class: 'dlg-body' },
-        el('h3', {}, t('My account')),
-        el('p', { class: 'settings-intro' }, a.email),
-        el('div', { class: 'field' }, el('label', { for: 'acct-name' }, t('Your name')), nameIn, el('small', {}, t('Shown as "Last edited by" on pages and table rows you change.'))),
-        el('label', { class: 'check-row' }, box, el('span', {}, t('Email me about changes'), note)),
-        el(
-          'div',
-          { class: 'actions' },
-          el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); changePassword(); } }, t('Change password')),
-          el('span', { style: { flex: 1 } }),
-          el('button', { class: 'btn primary', type: 'button', onclick: () => dlg.close() }, t('Close'))
-        )
-      )
-    );
-    dlg.addEventListener('close', () => dlg.remove());
-    document.body.append(dlg);
-    dlg.showModal();
-  }
 
   async function changePassword() {
     const dlg = el('dialog', { class: 'dlg' });
