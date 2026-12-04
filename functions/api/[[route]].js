@@ -266,11 +266,12 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
   // My account: the change-notification switch for the admin who is logged in.
   if (parts[0] === 'account') {
     if (method === 'PATCH') {
-      await db.prepare('UPDATE admins SET notify = ? WHERE email = ?').bind(body.notify ? 1 : 0, me).run();
+      if ('notify' in body) await db.prepare('UPDATE admins SET notify = ? WHERE email = ?').bind(body.notify ? 1 : 0, me).run();
+      if ('name' in body) await db.prepare('UPDATE admins SET name = ? WHERE email = ?').bind(visitorName(body.name) || null, me).run();
       return json({ ok: true });
     }
-    const row = await db.prepare('SELECT notify FROM admins WHERE email = ?').bind(me).first();
-    return json({ email: me, notify: !!(row && row.notify), email_configured: emailConfigured(mailEnvFrom(env, settings)) });
+    const row = await db.prepare('SELECT notify, name FROM admins WHERE email = ?').bind(me).first();
+    return json({ email: me, name: (row && row.name) || '', notify: !!(row && row.notify), email_configured: emailConfigured(mailEnvFrom(env, settings)) });
   }
 
   // Shared option lists (e.g. Topics, Countries), keyed by the tag column's name as a slug.
@@ -371,7 +372,7 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
 
   if (parts[0] !== 'admins') return null;
   if (!parts[1] && method === 'GET') {
-    const r = await db.prepare('SELECT email, password_hash IS NULL AS pending, invited_by, created_at FROM admins ORDER BY created_at').all();
+    const r = await db.prepare('SELECT email, name, password_hash IS NULL AS pending, invited_by, created_at FROM admins ORDER BY created_at').all();
     return json({ me, emailConfigured: emailConfigured(mailEnvFrom(env, settings)), admins: r.results.map((a) => ({ ...a, pending: !!a.pending })) });
   }
   const send = async (email, msg, link) => {
@@ -389,6 +390,17 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
     if (!validEmail(email)) return json({ error: t('Enter a valid email address.') }, 400);
     const existing = await db.prepare('SELECT password_hash FROM admins WHERE email = ?').bind(email).first();
     if (existing && existing.password_hash) return json({ error: t('The person is already an admin.') }, 400);
+    // With a password: the new admin can log in at once (no email needed; pass the password on yourself).
+    if (body.password !== undefined) {
+      const name = visitorName(body.name);
+      if (!name) return json({ error: t('Name is missing') }, 400);
+      if (String(body.password).length < 8) return json({ error: t('The password must be at least 8 characters.') }, 400);
+      const hash = await hashPassword(String(body.password));
+      if (existing) await db.prepare('UPDATE admins SET password_hash = ?, name = ? WHERE email = ?').bind(hash, name, email).run();
+      else await db.prepare('INSERT INTO admins (email, name, password_hash, invited_by) VALUES (?, ?, ?, ?)').bind(email, name, hash, me).run();
+      await db.prepare('DELETE FROM auth_tokens WHERE email = ?').bind(email).run();
+      return json({ ok: true, created: true });
+    }
     if (!existing) await db.prepare('INSERT INTO admins (email, invited_by) VALUES (?, ?)').bind(email, me).run();
     const token = await issueToken(db, email, 'invite', 24 * 7);
     const link = `${url.origin}/admin/reset?token=${token}`;
@@ -403,6 +415,14 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
     const link = `${url.origin}/admin/reset?token=${token}`;
     const msg = pending ? inviteEmail(t, siteTitle(settings), url.origin, link, me) : resetEmail(t, siteTitle(settings), link, t('24 hours'));
     return send(email, msg, link);
+  }
+  if (parts[1] && parts[2] === 'password' && method === 'POST') {
+    const email = normEmail(parts[1]);
+    if (String(body.password || '').length < 8) return json({ error: t('The password must be at least 8 characters.') }, 400);
+    const r = await db.prepare('UPDATE admins SET password_hash = ? WHERE email = ?').bind(await hashPassword(String(body.password)), email).run();
+    if (!r.meta.changes) return json({ error: t('Admin not found.') }, 404);
+    await db.prepare('DELETE FROM auth_tokens WHERE email = ?').bind(email).run();
+    return json({ ok: true });
   }
   if (parts[1] && method === 'DELETE') {
     const email = normEmail(parts[1]);
@@ -570,7 +590,7 @@ async function contentRoutes({ parts, method, me, db, body, settings, t }) {
       const rev = await db.prepare('SELECT * FROM page_revisions WHERE id = ? AND page_id = ?').bind(parseInt(body.revision, 10), id).first();
       if (!rev) return json({ error: 'Not found' }, 404);
       const stmts = await saveRevision(db, { ...page, updated_at: '1970-01-01' }, me);
-      stmts.push(db.prepare("UPDATE pages SET content = ?, updated_at = datetime('now') WHERE id = ?").bind(rev.content, id));
+      stmts.push(db.prepare("UPDATE pages SET content = ?, updated_at = datetime('now'), updated_by = ? WHERE id = ?").bind(rev.content, await adminName(db, me), id));
       await db.batch(stmts);
       return json({ ok: true });
     }
@@ -595,7 +615,7 @@ async function contentRoutes({ parts, method, me, db, body, settings, t }) {
       }
       if (typeof body.content === 'string' && body.content !== page.content) {
         stmts.push(...(await saveRevision(db, page, me)));
-        stmts.push(db.prepare("UPDATE pages SET content = ?, updated_at = datetime('now') WHERE id = ?").bind(body.content, id));
+        stmts.push(db.prepare("UPDATE pages SET content = ?, updated_at = datetime('now'), updated_by = ? WHERE id = ?").bind(body.content, await adminName(db, me), id));
       }
       if (body.options && typeof body.options === 'object') {
         const merged = { ...JSON.parse(page.options || '{}'), ...body.options };
@@ -697,8 +717,11 @@ function cleanConfig(c) {
       hint: String(col.hint || '').slice(0, 200),
       ...(col.display === 'text' || col.display === 'badges' ? { display: col.display } : {}),
       ...(col.type === 'tags' && col.map_label ? { map_label: String(col.map_label).slice(0, 40) } : {}),
+      ...(key === EDITED_BY ? { auto: true, type: 'text', required: false } : {}),
     };
   });
+  // Every table has a read-only "Edited by" column, filled in by the site with the name of whoever saved the row last.
+  if (!columns.some((x) => x.key === EDITED_BY)) columns.push({ key: EDITED_BY, label: 'Edited by', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
   const keys = columns.map((x) => x.key);
   // Columns hidden in the list view, per group button ('' = alphabetical). The sheet always shows all.
   const views = {};
@@ -720,12 +743,23 @@ function cleanConfig(c) {
   };
 }
 
+const EDITED_BY = 'edited_by';
+// The name shown for an admin: the name they gave, or the first part of their email.
+async function adminName(db, email) {
+  if (!email) return null;
+  const r = await db.prepare('SELECT name FROM admins WHERE email = ?').bind(email).first();
+  return (r && r.name) || email.split('@')[0];
+}
+// A visitor's name, typed when saving. Required for every change, so the table shows who changed what.
+const visitorName = (s) => String(s || '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
 const rowSnapshot = (r) => (r ? JSON.stringify({ data: safeJson(r.data), status: r.status }) : null);
 
-async function logChange(db, { section_id, row_id, action, before, after, admin, visitor }) {
+async function logChange(db, { section_id, row_id, action, before, after, admin, visitor, editor_name }) {
+  const name = editor_name || (admin ? await adminName(db, admin) : null);
   return db
-    .prepare('INSERT INTO row_changes (section_id, row_id, action, before, after, by_admin, visitor) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(section_id, row_id, action, before ?? null, after ?? null, admin || null, visitor || null);
+    .prepare('INSERT INTO row_changes (section_id, row_id, action, before, after, by_admin, visitor, editor_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(section_id, row_id, action, before ?? null, after ?? null, admin || null, visitor || null, name || null);
 }
 
 // ---------------------------------------------------------------- change notifications
@@ -804,9 +838,11 @@ async function loadTable(db, id) {
 
 // Visitors adding or editing rows. Every write is checked against the limits and logged.
 async function publicRowWrite({ request, env, url, parts, method, db, settings, t, waitUntil }) {
-  const body = method === 'DELETE' ? {} : await request.json().catch(() => ({}));
+  const body = await request.json().catch(() => ({}));
   // Honeypot: a hidden field real people never fill in. Pretend it worked.
   if (body.website) return json({ ok: true, pending: true });
+  const editor = visitorName(body.editor_name);
+  if (editor.length < 2) return json({ error: t('Please type your name before saving.'), need_name: true }, 400);
   const limits = readLimits(settings);
   const visitor = await visitorId(request, env);
 
@@ -826,7 +862,7 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
     await countPublicWrite(db, visitor);
     await db.batch([
       db.prepare('DELETE FROM table_rows WHERE id = ?').bind(row.id),
-      await logChange(db, { section_id: sec.id, row_id: row.id, action: 'delete', before: rowSnapshot(row), after: null, visitor }),
+      await logChange(db, { section_id: sec.id, row_id: row.id, action: 'delete', before: rowSnapshot(row), after: null, visitor, editor_name: editor }),
     ]);
     waitUntil(notifyChanges(env, db, settings, t, url.origin));
     return json({ ok: true });
@@ -844,6 +880,7 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
   if (row) for (const c of sec.config.columns || []) if (c.hidden) delete input[c.key];
   const clean = cleanRow(sec.config, input, limits, t, row ? safeJson(row.data) : null);
   if (clean.error) return json({ error: clean.error }, 400);
+  clean.data[EDITED_BY] = editor;
   if (!row && (await tableFull(db, sec.id, limits))) return json({ error: t('The table is full ({n} rows). Ask an admin.', { n: limits.rows_per_table }) }, 400);
 
   await countPublicWrite(db, visitor);
@@ -853,13 +890,13 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
   if (!row) {
     const r = await db.prepare('INSERT INTO table_rows (section_id, data, status) VALUES (?, ?, ?)').bind(sec.id, JSON.stringify(clean.data), status).run();
     const id = r.meta.last_row_id;
-    await (await logChange(db, { section_id: sec.id, row_id: id, action: 'add', before: null, after: JSON.stringify({ data: clean.data, status }), visitor })).run();
+    await (await logChange(db, { section_id: sec.id, row_id: id, action: 'add', before: null, after: JSON.stringify({ data: clean.data, status }), visitor, editor_name: editor })).run();
     waitUntil(notifyChanges(env, db, settings, t, url.origin));
     return json({ ok: true, id, pending: status === 'pending' });
   }
   await db.batch([
     db.prepare("UPDATE table_rows SET data = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(clean.data), row.id),
-    await logChange(db, { section_id: sec.id, row_id: row.id, action: 'edit', before: rowSnapshot(row), after: JSON.stringify({ data: clean.data, status: row.status }), visitor }),
+    await logChange(db, { section_id: sec.id, row_id: row.id, action: 'edit', before: rowSnapshot(row), after: JSON.stringify({ data: clean.data, status: row.status }), visitor, editor_name: editor }),
   ]);
   waitUntil(notifyChanges(env, db, settings, t, url.origin));
   return json({ ok: true, id: row.id });
@@ -873,6 +910,7 @@ async function tableRoutes({ url, parts, method, me, db, body, settings, t }) {
       if (!sec) return json({ error: t('The table does not exist.') }, 404);
       const clean = cleanRow(sec.config, body.data, limits, t);
       if (clean.error) return json({ error: clean.error }, 400);
+      clean.data[EDITED_BY] = await adminName(db, me);
       if (await tableFull(db, sec.id, limits)) return json({ error: t('The table is full ({n} rows). Ask an admin.', { n: limits.rows_per_table }) }, 400);
       const r = await db.prepare("INSERT INTO table_rows (section_id, data, status) VALUES (?, ?, 'live')").bind(sec.id, JSON.stringify(clean.data)).run();
       await (await logChange(db, { section_id: sec.id, row_id: r.meta.last_row_id, action: 'add', after: JSON.stringify({ data: clean.data, status: 'live' }), admin: me })).run();
@@ -891,6 +929,7 @@ async function tableRoutes({ url, parts, method, me, db, body, settings, t }) {
     if (method === 'PATCH') {
       const clean = cleanRow(sec.config, body.data, limits, t, safeJson(row.data));
       if (clean.error) return json({ error: clean.error }, 400);
+      clean.data[EDITED_BY] = await adminName(db, me);
       await db.batch([
         db.prepare("UPDATE table_rows SET data = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(clean.data), row.id),
         await logChange(db, { section_id: row.section_id, row_id: row.id, action: 'edit', before: rowSnapshot(row), after: JSON.stringify({ data: clean.data, status: row.status }), admin: me }),

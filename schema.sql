@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS pages (
   sort INTEGER NOT NULL DEFAULT 0,
   options TEXT NOT NULL DEFAULT '{}',
   is_home INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by TEXT                -- name of whoever saved it last
 );
 -- Earlier versions of pages, and deleted pages, so admins can restore them.
 CREATE TABLE IF NOT EXISTS page_revisions (
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS row_changes (
   after TEXT,                          -- JSON row after the change, NULL for 'delete'
   by_admin TEXT,                       -- admin email, or NULL for a visitor
   visitor TEXT,                        -- anonymous visitor id (hashed IP), for visitors
+  editor_name TEXT,                    -- the name the editor gave (visitors) or the admin's name
   at TEXT NOT NULL DEFAULT (datetime('now')),
   undone INTEGER NOT NULL DEFAULT 0
 );
@@ -93,6 +95,7 @@ CREATE TABLE IF NOT EXISTS rate_counters (
 CREATE TABLE IF NOT EXISTS admins (
   email TEXT PRIMARY KEY,           -- lowercase
   password_hash TEXT,               -- NULL until the invite is accepted
+  name TEXT,                        -- shown as "Last edited by"
   invited_by TEXT,
   notify INTEGER NOT NULL DEFAULT 0, -- 1 = email this admin when a table changes (My account)
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

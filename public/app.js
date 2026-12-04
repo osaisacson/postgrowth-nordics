@@ -669,6 +669,7 @@
     }
     const article = el('article', { class: 'markdown', html });
     inner.append(head, article);
+    if (page.updated_by) inner.append(lastEdited(page.updated_by, page.updated_at));
 
     const { out } = linkIndex();
     if (page.options.backlinks) {
@@ -964,6 +965,24 @@
     });
   }
   const confirmDlg = (title, text, confirm, danger) => dialog({ title, text, confirm, danger });
+
+  // Visitors give their name before their first change; it is remembered on this device and saved in the
+  // table's "Edited by" column. Admins are named by their account. Returns null if the visitor cancels.
+  const NAME_KEY = 'pgs:editor-name';
+  const savedName = () => { try { return localStorage.getItem(NAME_KEY) || ''; } catch { return ''; } };
+  const keepName = (v) => { try { v ? localStorage.setItem(NAME_KEY, v) : localStorage.removeItem(NAME_KEY); } catch {} };
+  let askingName = null;
+  async function editorName() {
+    if (S.site.admin) return null;
+    if (savedName().trim().length >= 2) return savedName().trim();
+    askingName ||= dialog({ title: t('Your name'), text: t('Changes here are open to everyone, so we show who made each one. Your name is saved with the row in the "Edited by" column.'), input: { placeholder: t('Your name') }, confirm: t('Save') }).finally(() => (askingName = null));
+    const v = await askingName;
+    if (!v || v.trim().length < 2) return undefined;
+    keepName(v.trim());
+    return v.trim();
+  }
+  // A small "Last edited by ..." line under pages and tables.
+  const lastEdited = (name, at) => (at ? el('p', { class: 'modified' }, name ? t('Last edited by {name}, {date}', { name, date: formatDate(at) }) : t('Last changed {date}', { date: formatDate(at) })) : null);
 
   async function move(list, item, dir, endpoint, extra = {}) {
     const ids = list.map((x) => x.id);
@@ -1405,38 +1424,33 @@
     const dlg = el('dialog', { class: 'dlg dlg-wide' });
     const list = el('div', { class: 'admin-list' });
     const note = el('div', { class: 'admin-note' });
-    const input = el('input', { type: 'email', placeholder: 'name@example.org', 'aria-label': t('Email of new admin') });
-    const addBtn = el('button', { class: 'btn primary', type: 'submit' }, t('Invite'));
+    // A readable random password the admin can copy and pass on.
+    const makePassword = () => {
+      const words = 'abcdefghijkmnpqrstuvwxyz23456789';
+      const b = crypto.getRandomValues(new Uint8Array(12));
+      return [...b].map((x) => words[x % words.length]).join('').replace(/(.{4})(?=.)/g, '$1-');
+    };
+    const setPassword = async (a) => {
+      const pw = await dialog({ title: t('New password for {email}', { email: a.email }), text: t('At least 8 characters. Send it to the person yourself; they can change it under My account.'), input: { value: makePassword() }, confirm: t('Save') });
+      if (!pw) return;
+      try {
+        await api('admins/' + encodeURIComponent(a.email) + '/password', { method: 'POST', body: { password: pw } });
+        toast(t('Password saved'));
+      } catch (ex) {
+        toast(ex.message, true);
+      }
+    };
     const draw = () => {
       list.replaceChildren(
         ...data.admins.map((a) =>
           el(
             'div',
             { class: 'admin-row' },
-            el('div', {}, el('div', { class: 'admin-email' }, a.email, a.email === data.me ? el('small', {}, ' (' + t('you') + ')') : null), a.pending ? el('small', { class: 'pending' }, t('Invited, has not chosen a password yet')) : null),
+            el('div', {}, el('div', { class: 'admin-email' }, a.name || a.email, a.email === data.me ? el('small', {}, ' (' + t('you') + ')') : null), a.name ? el('small', {}, a.email) : null),
             el(
               'div',
               { class: 'admin-actions' },
-              el(
-                'button',
-                {
-                  class: 'btn',
-                  type: 'button',
-                  title: a.pending ? t('Send the invitation again') : t('Send a link to choose a new password'),
-                  onclick: async (e) => {
-                    e.target.disabled = true;
-                    note.replaceChildren();
-                    try {
-                      const r = await api('admins/' + encodeURIComponent(a.email) + '/reset', { method: 'POST' });
-                      showInviteResult(note, r, a.email, a.pending);
-                    } catch (ex) {
-                      note.append(el('span', { class: 'err' }, ex.message));
-                    }
-                    e.target.disabled = false;
-                  },
-                },
-                a.pending ? t('Send again') : t('Reset password')
-              ),
+              a.email === data.me ? null : el('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); setPassword(a).then(manageAdmins); } }, t('Set password…')),
               a.email === data.me
                 ? null
                 : el(
@@ -1466,37 +1480,50 @@
       );
     };
     draw();
+    const nameIn = el('input', { type: 'text', placeholder: t('Name'), 'aria-label': t('Name'), required: true, maxlength: 60 });
+    const emailIn = el('input', { type: 'email', placeholder: 'name@example.org', 'aria-label': t('Email of new admin'), required: true });
+    const pwIn = el('input', { type: 'text', value: makePassword(), 'aria-label': t('Password'), required: true, minlength: 8, autocomplete: 'off' });
+    const addBtn = el('button', { class: 'btn primary', type: 'submit' }, t('Add admin'));
     const form = el(
       'form',
       {
-        class: 'admin-add',
+        class: 'admin-add-grid',
         onsubmit: async (e) => {
           e.preventDefault();
           addBtn.disabled = true;
           note.replaceChildren();
           try {
-            const email = input.value;
-            const r = await api('admins', { method: 'POST', body: { email } });
+            const email = emailIn.value.trim();
+            const password = pwIn.value;
+            await api('admins', { method: 'POST', body: { name: nameIn.value, email, password } });
             data = await api('admins');
             draw();
-            showInviteResult(note, r, email, true);
-            input.value = '';
+            note.append(
+              el('p', {}, t('{name} can log in now at {url} with this email and password. Send them the password yourself:', { name: nameIn.value.trim(), url: location.origin + '/admin' })),
+              el('div', { class: 'copy-row' }, el('code', {}, password), el('button', { class: 'btn', type: 'button', onclick: () => navigator.clipboard?.writeText(password).then(() => toast(t('Copied'))) }, t('Copy')))
+            );
+            nameIn.value = '';
+            emailIn.value = '';
+            pwIn.value = makePassword();
           } catch (ex) {
             note.append(el('span', { class: 'err' }, ex.message));
           }
           addBtn.disabled = false;
         },
       },
-      input,
-      addBtn
+      el('label', {}, el('span', {}, t('Name')), nameIn),
+      el('label', {}, el('span', {}, t('Email')), emailIn),
+      el('label', {}, el('span', {}, t('Password')), el('div', { class: 'copy-row' }, pwIn, el('button', { class: 'btn', type: 'button', title: t('Make a new random password'), onclick: () => (pwIn.value = makePassword()) }, t('New')))),
+      el('div', { class: 'actions' }, addBtn)
     );
     dlg.append(
       el(
         'div',
         { class: 'dlg-body' },
         el('h3', {}, t('Admins')),
-        el('p', {}, t('The person you invite gets an email with a link to choose a password and instructions for editing the site.')),
         list,
+        el('h4', {}, t('Add an admin')),
+        el('p', { class: 'settings-intro' }, t('The new admin can log in straight away. Their name is shown as "Last edited by" on what they change.')),
         form,
         note,
         el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Close')))
@@ -1505,7 +1532,7 @@
     dlg.addEventListener('close', () => dlg.remove());
     document.body.append(dlg);
     dlg.showModal();
-    input.focus();
+    nameIn.focus();
   }
 
   // My account: personal settings for the admin who is logged in.
@@ -1519,6 +1546,15 @@
     const dlg = el('dialog', { class: 'dlg dlg-wide' });
     const box = el('input', { type: 'checkbox' });
     box.checked = a.notify;
+    const nameIn = el('input', { id: 'acct-name', type: 'text', value: a.name || '', placeholder: a.email.split('@')[0], maxlength: 60 });
+    nameIn.addEventListener('change', async () => {
+      try {
+        await api('account', { method: 'PATCH', body: { name: nameIn.value } });
+        toast(t('Saved'));
+      } catch (ex) {
+        toast(ex.message, true);
+      }
+    });
     const note = el('small', {});
     const setNote = () =>
       note.replaceChildren(
@@ -1542,6 +1578,7 @@
         { class: 'dlg-body' },
         el('h3', {}, t('My account')),
         el('p', { class: 'settings-intro' }, a.email),
+        el('div', { class: 'field' }, el('label', { for: 'acct-name' }, t('Your name')), nameIn, el('small', {}, t('Shown as "Last edited by" on pages and table rows you change.'))),
         el('label', { class: 'check-row' }, box, el('span', {}, t('Email me about changes'), note)),
         el(
           'div',
@@ -2077,7 +2114,7 @@
     if (st.group >= groups.length) st.group = 0;
     const groupKey = groups[st.group] || '';
     const hidden = hiddenIn(sec, groupKey);
-    let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key));
+    let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key) && !c.auto);
     if (!shownCols.length && cols(sec).length) shownCols = [colOf(sec, cfg.title) || cols(sec)[0]];
     tableHead(inner, sec, false);
 
@@ -2130,6 +2167,7 @@
       );
     const box = el('div', { class: 'groups' });
     inner.append(box);
+    if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
 
     const th = (c) => {
       const cell = el('th', { scope: 'col' }, el('span', {}, c.label));
@@ -2164,7 +2202,7 @@
               el(
                 'tbody',
                 {},
-                name ? el('tr', { class: 'group-row' }, el('th', { colspan: span, scope: 'rowgroup' }, name, el('span', { class: 'group-count' }, String(es.length)))) : null,
+                name ? el('tr', { class: 'group-row' }, el('th', { colspan: span, scope: 'rowgroup' }, name)) : null,
                 es.map((e) =>
                   el(
                     'tr',
@@ -2351,9 +2389,18 @@
 
     const search = el('input', { class: 'table-search', type: 'search', placeholder: t('Search…'), value: st.query, 'aria-label': t('Search') });
     const status = el('span', { class: 'sheet-status', 'aria-live': 'polite' });
-    inner.append(el('div', { class: 'sheet-bar' }, search, status));
+    // Visitors: the name saved with their changes, shown so they can see and correct it.
+    const nameBox = !admin && (canAdd || canEdit) ? el('input', { class: 'name-box', type: 'text', value: savedName(), placeholder: t('Your name'), 'aria-label': t('Your name'), title: t('Saved with your changes in the "Edited by" column, so everyone can see who changed what.'), maxlength: 60 }) : null;
+    nameBox?.addEventListener('change', () => keepName(nameBox.value.trim()));
+    inner.append(el('div', { class: 'sheet-bar' }, search, nameBox ? el('label', { class: 'name-field' }, el('span', {}, t('Your name')), nameBox) : null, status));
     const wrap = el('div', { class: 'sheet-wrap' });
-    inner.append(wrap);
+    const lastLine = el('div', {});
+    const showLast = () => {
+      const le = sections().find((x) => x.id === sec.id)?.last_edit;
+      lastLine.replaceChildren(...(le ? [lastEdited(le.name, le.at)] : []));
+    };
+    showLast();
+    inner.append(wrap, lastLine);
     // Honeypot for the whole sheet: hidden from people, often filled in by bots.
     const trap = el('input', { name: 'website', tabindex: '-1', autocomplete: 'off', class: 'hp', 'aria-hidden': 'true' });
     inner.append(trap);
@@ -2398,14 +2445,20 @@
         const data = {};
         for (const i of inputs()) if (!i.readOnly) data[i.dataset.key] = i.value;
         if (!entry && !Object.values(data).some((v) => v.trim())) return;
+        const editor_name = await editorName();
+        if (editor_name === undefined) {
+          tr.classList.add('row-error');
+          return say(t('Type your name to save the row.'), true);
+        }
+        nameBox && (nameBox.value = savedName());
         busy = true;
         tr.classList.remove('row-error');
         tr.classList.add('row-saving');
         say(t('Saving…'));
         try {
           const r = entry
-            ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value } })
-            : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value } });
+            ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value, editor_name } })
+            : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value, editor_name } });
           saved = snapshot();
           tr.classList.remove('row-saving');
           if (r.pending) {
@@ -2424,6 +2477,7 @@
           const at = focused && focused.closest && focused.closest('.sheet-wrap') ? [focused.closest('tr')?.dataset.row, focused.dataset.key] : null;
           await reload();
           drawGrid();
+          showLast();
           // Put the cursor back where it was after the redraw.
           if (at) {
             const target = wrap.querySelector(`tr[data-row="${at[0] || 'new'}"] .cell[data-key="${at[1]}"]`) || (!entry && at[0] === 'new' ? wrap.querySelector(`tr[data-row="new"] .cell[data-key="${at[1]}"]`) : null);
@@ -2449,7 +2503,7 @@
     const newRow = () => {
       const tr = el('tr', { class: 'row-new', 'data-row': 'new' });
       tr.append(el('td', { class: 'rownum' }, svg(ICON.plus, 'width="12" height="12"')));
-      gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', true, i === 0 ? addLabel(sec) + '…' : ''))));
+      gridCols.forEach((c, i) => tr.append(el('td', {}, cellInput(c, '', !c.auto, i === 0 ? addLabel(sec) + '…' : ''))));
       if (canEdit || admin) tr.append(el('td', { class: 'row-tail' }));
       watchRow(tr, null);
       return tr;
@@ -2507,7 +2561,7 @@
         tr.append(el('td', { class: 'rownum' }, el('a', { href: e.url, title: t('Open "{name}"', { name: e.title }) }, String(n + 1))));
         for (const c of gridCols) {
           const privateCell = c.hidden && !admin;
-          tr.append(el('td', {}, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending, privateCell ? t('private') : '')));
+          tr.append(el('td', {}, cellInput(c, privateCell ? '' : e.row.data[c.key], canEdit && !privateCell && !e.pending && !c.auto, privateCell ? t('private') : '')));
         }
         if (canEdit || admin) tr.append(rowTail(e));
         if (canEdit && !e.pending) watchRow(tr, e);
@@ -2610,7 +2664,7 @@
       if (longs.length > 1) inner.append(el('h3', { class: 'long-label' }, c.label));
       inner.append(valueNode(e, c));
     }
-    if (e.row.updated_at) inner.append(el('p', { class: 'modified' }, t('Last changed {date}', { date: formatDate(e.row.updated_at) })));
+    if (e.row.updated_at) inner.append(lastEdited(e.row.data.edited_by, e.row.updated_at));
     if (graphData(e.id, 'local').nodes.length > 1) right.append(renderGraphCard(e.id));
   }
 
@@ -2651,6 +2705,7 @@
     const fields = [];
     for (const c of cols(sec)) {
       if (c.hidden && !admin && entry) continue; // a visitor editing never sees or changes admin-only columns
+      if (c.auto) continue; // filled in by the site
       const value = entry ? entry.row.data[c.key] || '' : '';
       const id = 'f-' + c.key;
       let input;
@@ -2684,9 +2739,11 @@
           const data = {};
           for (const [k, inp] of Object.entries(inputs)) data[k] = inp.value;
           try {
+            const editor_name = await editorName();
+            if (editor_name === undefined) throw new Error(t('Type your name to save the row.'));
             const r = entry
-              ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value } })
-              : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value } });
+              ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value, editor_name } })
+              : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value, editor_name } });
             dlg.close();
             await reload();
             if (r.pending) toast(t('Thank you! An admin will look at it soon.'));
@@ -2729,7 +2786,9 @@
     const ok = await confirmDlg(t('Delete "{name}"?', { name: e.title }), S.site.admin ? t('The row is removed. You can undo this in the change log.') : t('The row is removed for everyone. Admins can bring it back if it was a mistake.'), t('Delete'), true);
     if (!ok) return;
     try {
-      await api('rows/' + e.row.id, { method: 'DELETE' });
+      const editor_name = await editorName();
+      if (editor_name === undefined) return;
+      await api('rows/' + e.row.id, { method: 'DELETE', body: { editor_name } });
     } catch (ex) {
       return toast(ex.message, true);
     }

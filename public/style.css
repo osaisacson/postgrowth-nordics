@@ -596,3 +596,16 @@ table.data.grouped tbody:first-of-type tr.group-row th { padding-top: 18px; }
 table.data tr.group-row:hover { background: none; }
 .group-count { margin-left: 10px; font-family: var(--font, inherit); font-size: .75rem; color: var(--text-faint); }
 @media (max-width: 1000px) { .cards-block { display: block; } }
+
+/* Visitor name next to the sheet search */
+.name-field { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--text-muted); }
+.name-field input { width: 180px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text); }
+
+/* Add an admin: name, email, password */
+.admin-add-grid { display: grid; gap: 10px; margin: 8px 0 4px; }
+.admin-add-grid label { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 10px; font-size: .9rem; }
+.admin-add-grid input { width: 100%; box-sizing: border-box; }
+.admin-add-grid .actions { margin-top: 4px; }
+.copy-row { display: flex; gap: 8px; align-items: center; }
+.copy-row input { flex: 1; font-family: var(--mono); }
+.copy-row code { font-family: var(--mono); background: var(--bg-soft); padding: 4px 8px; border-radius: 6px; }
