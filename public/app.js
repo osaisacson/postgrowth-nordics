@@ -986,6 +986,35 @@
     keepName(v.trim());
     return v.trim();
   }
+  // Cloudflare Turnstile: a quick human check before a visitor adds something new. It usually passes on its
+  // own; if Cloudflare is unsure it shows a box to tick. Off when no site key is saved in Settings.
+  let turnstileLoading = null;
+  async function humanToken() {
+    const key = S.site.settings && S.site.settings.turnstile_site_key;
+    if (!key || S.site.admin) return null;
+    turnstileLoading ||= new Promise((ok, fail) => {
+      const sc = el('script', { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', async: true });
+      sc.onload = ok;
+      sc.onerror = () => { turnstileLoading = null; fail(new Error(t('The human check could not load. Check your connection and try again.'))); };
+      document.head.append(sc);
+    });
+    await turnstileLoading;
+    return new Promise((resolve, reject) => {
+      const holder = el('div', {});
+      const box = el('div', { class: 'human-check', role: 'dialog', 'aria-label': t('Human check') }, el('p', {}, t('Checking that you are human…')), holder);
+      document.body.append(box);
+      const done = (fn) => (v) => { setTimeout(() => box.remove(), 50); fn(v); };
+      window.turnstile.render(holder, {
+        sitekey: key,
+        appearance: 'interaction-only',
+        language: S.site.lang === 'sv' ? 'sv' : 'en',
+        callback: done(resolve),
+        'error-callback': done(() => reject(new Error(t('The human check failed. Please try again.')))),
+        'timeout-callback': done(() => reject(new Error(t('The human check timed out. Please try again.')))),
+      });
+    });
+  }
+
   // A small "Last edited by ..." line under pages and tables.
   const lastEdited = (name, at) => (at ? el('p', { class: 'modified' }, name ? t('Last edited by {name}, {date}', { name, date: formatDate(at) }) : t('Last changed {date}', { date: formatDate(at) })) : null);
 
@@ -1153,6 +1182,8 @@
     const tagline = el('input', { value: s.tagline || '' });
     const footer = el('input', { value: s.footer || '' });
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
+    const tsKey = el('input', { value: s.turnstile_site_key || '', placeholder: '0x4AAAA…', autocomplete: 'off' });
+    const tsSecret = el('input', { type: 'password', placeholder: s.turnstile_secret_set ? t('•••••••• (saved, leave empty to keep)') : '0x4AAAA…', autocomplete: 'new-password' });
     const lim = s.limits || {};
     const limitInputs = {};
     const limitField = (k, label) => {
@@ -1174,6 +1205,8 @@
       smtp_port: port.value,
       smtp_user: user.value,
       ...(pass.value ? { smtp_pass: pass.value } : {}),
+      turnstile_site_key: tsKey.value,
+      ...(tsSecret.value ? { turnstile_secret: tsSecret.value } : {}),
     });
     const save = async () => {
       await api('settings', { method: 'PATCH', body: collect() });
@@ -1231,6 +1264,10 @@
         limitField('field_chars', t('Characters per cell')),
         limitField('files_mb', t('Uploaded files, MB in total'))
       ),
+      el('h4', { class: 'settings-sub' }, t('Human check')),
+      el('p', { class: 'settings-intro' }, t('Cloudflare Turnstile checks that visitors are human before they add something new, usually without them noticing. It is free. Create a widget at dash.cloudflare.com → Turnstile for this site’s address, then paste its two keys here. Leave empty to turn the check off.')),
+      field(t('Site key'), tsKey),
+      field(t('Secret key'), tsSecret, t('Stored in the site’s database and never shown to visitors.')),
       el('h4', { class: 'settings-sub' }, t('Email')),
       el('p', { class: 'settings-intro' }, t('Used to send invitations and password resets. Fill in your email provider’s SMTP details.')),
       field(t('Sender address'), from, t('The address emails are sent from.')),
@@ -2466,7 +2503,7 @@
       try {
         const r = entry
           ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data: out, editor_name } })
-          : await api('rows', { method: 'POST', body: { section_id: sec.id, data: out, editor_name } });
+          : await api('rows', { method: 'POST', body: { section_id: sec.id, data: out, editor_name, human: await humanToken() } });
         S.dirty = false;
         await reload();
         const fresh = idx().entries.get(r.id || (entry && entry.row.id));
@@ -2581,7 +2618,7 @@
     };
     inner.append(
       block(cfg.admin_label || t('Events'), all.filter((e) => e.row.data.source !== 'network')),
-      block(cfg.network_label || t('From the network'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Events added by people in the network.'), ' ', el('a', { href: secUrl(sec) + '/new' }, t('Add yours'))] : null)
+      block(cfg.network_label || t('Related events'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Added by the public.'), ' ', el('a', { href: secUrl(sec) + '/new' }, t('Add an event'))] : null)
     );
     if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
   }
@@ -2831,7 +2868,7 @@
         try {
           const r = entry
             ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data, website: trap.value, editor_name } })
-            : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value, editor_name } });
+            : await api('rows', { method: 'POST', body: { section_id: sec.id, data, website: trap.value, editor_name, human: await humanToken() } });
           saved = snapshot();
           tr.classList.remove('row-saving');
           if (r.pending) {
@@ -3128,7 +3165,7 @@
 
   const cellVal = (i) => (i._value ? i._value() : i.value);
   // "admins"/"network" in a calendar's "Listed under" column, shown with the calendar's own names.
-  const sourceLabel = (sec, v) => (v === 'network' ? sec.config.network_label || t('From the network') : v ? sec.config.admin_label || t('Events') : '');
+  const sourceLabel = (sec, v) => (v === 'network' ? sec.config.network_label || t('Related events') : v ? sec.config.admin_label || t('Events') : '');
   // Dates may carry a time: "2026-12-10 18:00".
   const parseWhen = (v) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/.exec(String(v || '').trim());
@@ -3197,7 +3234,7 @@
   async function newSectionFlow() {
     const kind = await dialog({
       title: t('New section'),
-      text: t('A text section holds pages that admins write. A table is a list everyone can see and add to, like members or a library, with a sheet for editing. A calendar lists upcoming and past events: admins add events, and people in the network can add theirs too.'),
+      text: t('A text section holds pages that admins write. A table is a list everyone can see and add to, like members or a library, with a sheet for editing. A calendar lists upcoming and past events: admins add events, and the public can add related events.'),
       select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table') }, { value: 'calendar', label: t('Calendar') }], value: 'pages' },
       confirm: t('Next'),
     });
@@ -3224,7 +3261,7 @@
               run: async () => {
                 const a = await dialog({ title: t('Events added by admins'), input: { value: sec.config.admin_label || t('Events') }, confirm: t('Next') });
                 if (!a) return;
-                const b = await dialog({ title: t('Events added by the network'), input: { value: sec.config.network_label || t('From the network') }, confirm: t('Save') });
+                const b = await dialog({ title: t('Events added by the public'), input: { value: sec.config.network_label || t('Related events') }, confirm: t('Save') });
                 if (b) await saveConfig(sec, (x) => ((x.admin_label = a), (x.network_label = b)));
               },
             },

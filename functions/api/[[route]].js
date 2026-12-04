@@ -81,7 +81,7 @@ async function readBody(request) {
 
 // ---------------------------------------------------------------- settings
 
-const PRIVATE_KEYS = ['smtp_pass', 'visitor_password'];
+const PRIVATE_KEYS = ['smtp_pass', 'visitor_password', 'turnstile_secret'];
 async function loadSettings(db) {
   const r = await db.prepare('SELECT key, value FROM settings').all();
   return Object.fromEntries(r.results.map((x) => [x.key, x.value]));
@@ -330,6 +330,7 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
         site_title: siteTitle(settings),
         language: settings.language || 'en',
         smtp_pass_set: !!(settings.smtp_pass || env.SMTP_PASS),
+        turnstile_secret_set: !!(settings.turnstile_secret || env.TURNSTILE_SECRET),
         visitor_password: settings.visitor_password || '',
         email_configured: emailConfigured(mail),
         limits: readLimits(settings),
@@ -354,11 +355,13 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
       const sets = [];
       if (typeof body.site_title === 'string' && body.site_title.trim()) sets.push(['site_title', body.site_title.trim().slice(0, 120)]);
       if (body.language === 'en' || body.language === 'sv') sets.push(['language', body.language]);
-      for (const k of ['email_from', 'smtp_host', 'smtp_port', 'smtp_user', 'tagline', 'footer', 'visitor_password'])
+      for (const k of ['email_from', 'smtp_host', 'smtp_port', 'smtp_user', 'tagline', 'footer', 'visitor_password', 'turnstile_site_key'])
         if (typeof body[k] === 'string') sets.push([k, body[k].trim().slice(0, 2000)]);
       // Password: only overwrite when a non-empty value is sent; clear_pass removes it.
       if (typeof body.smtp_pass === 'string' && body.smtp_pass) sets.push(['smtp_pass', body.smtp_pass]);
       if (body.clear_pass) sets.push(['smtp_pass', '']);
+      if (typeof body.turnstile_secret === 'string' && body.turnstile_secret) sets.push(['turnstile_secret', body.turnstile_secret.trim()]);
+      if (body.clear_turnstile) sets.push(['turnstile_secret', ''], ['turnstile_site_key', '']);
       if (body.limits && typeof body.limits === 'object') {
         for (const [k, def] of Object.entries(LIMITS)) {
           const v = parseInt(body.limits[k], 10);
@@ -499,7 +502,7 @@ const CALENDAR_TABLE = (t) => ({
   groups: [],
   add_label: t('Add an event'),
   admin_label: t('Events'),
-  network_label: t('From the network'),
+  network_label: t('Related events'),
 });
 
 async function contentRoutes({ parts, method, me, db, body, settings, t }) {
@@ -766,7 +769,7 @@ function cleanConfig(c) {
     search_placeholder: String(c.search_placeholder || '').slice(0, 80),
     layout: c.layout === 'list' ? 'list' : 'table',
     views,
-    ...(c.calendar ? { calendar: true, admin_label: String(c.admin_label || 'Events').slice(0, 60), network_label: String(c.network_label || 'From the network').slice(0, 60) } : {}),
+    ...(c.calendar ? { calendar: true, admin_label: String(c.admin_label || 'Events').slice(0, 60), network_label: String(c.network_label || 'Related events').slice(0, 60) } : {}),
   };
 }
 
@@ -780,6 +783,25 @@ async function adminName(db, email) {
 }
 // A visitor's name, typed when saving. Required for every change, so the table shows who changed what.
 const visitorName = (s) => String(s || '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+// Cloudflare Turnstile: free, privacy-friendly human check. Off until a site key and secret are saved in Settings.
+async function isHuman(request, env, settings, token) {
+  const secret = settings.turnstile_secret || env.TURNSTILE_SECRET;
+  if (!secret || !settings.turnstile_site_key) return true;
+  if (!token) return false;
+  const form = new FormData();
+  form.append('secret', secret);
+  form.append('response', String(token).slice(0, 2048));
+  const ip = request.headers.get('CF-Connecting-IP');
+  if (ip) form.append('remoteip', ip);
+  try {
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form });
+    const out = await r.json();
+    return !!out.success;
+  } catch {
+    return false;
+  }
+}
 
 // In a calendar, events added by admins can only be changed by admins.
 const adminEvent = (sec, row) => !!(sec.config.calendar && safeJson(row.data)[SOURCE] !== 'network');
@@ -908,6 +930,8 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
 
   const blocked = await checkPublicWrite(db, visitor, limits, t);
   if (blocked) return json({ error: blocked }, 429);
+  // Human check (Cloudflare Turnstile) before anything new is added, when an admin has set it up.
+  if (!row && !(await isHuman(request, env, settings, body.human))) return json({ error: t('Please confirm that you are human and try again.'), need_human: true }, 400);
   // Visitors never see private columns, so an edit by a visitor keeps their stored values.
   const input = { ...(body.data && typeof body.data === 'object' ? body.data : {}) };
   if (row) for (const c of sec.config.columns || []) if (c.hidden) delete input[c.key];
