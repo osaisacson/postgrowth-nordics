@@ -725,7 +725,8 @@ function cleanConfig(c) {
       .replace(/^_+|_+$/g, '')
       .slice(0, 40) || 'col';
   const seen = new Set();
-  const columns = (Array.isArray(c.columns) ? c.columns : []).slice(0, 30).map((col) => {
+  // Calendars keep whether an admin or the network added an event in the row itself, not in a column.
+  const columns = (Array.isArray(c.columns) ? c.columns : []).filter((col) => !(c.calendar && col.key === SOURCE)).slice(0, 30).map((col) => {
     let key = keyOf(col.key || col.label);
     while (seen.has(key)) key += '_2';
     seen.add(key);
@@ -742,12 +743,10 @@ function cleanConfig(c) {
       ...(col.type === 'tags' && col.map_label ? { map_label: String(col.map_label).slice(0, 40) } : {}),
       ...(col.type === 'date' && col.time ? { time: true } : {}),
       ...(parseInt(col.width, 10) > 0 ? { width: Math.max(60, Math.min(800, parseInt(col.width, 10))) } : {}),
-      ...(key === EDITED_BY || (c.calendar && key === SOURCE) ? { auto: true, type: 'text', required: false } : {}),
+      ...(key === EDITED_BY ? { auto: true, type: 'text', required: false } : {}),
     };
   });
   // Every table has a read-only "Edited by" column, filled in by the site with the name of whoever saved the row last.
-  // Calendars: "Listed under" says whether an admin or someone in the network added the event.
-  if (c.calendar && !columns.some((x) => x.key === SOURCE)) columns.push({ key: SOURCE, label: 'Listed under', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
   if (!columns.some((x) => x.key === EDITED_BY)) columns.push({ key: EDITED_BY, label: 'Edited by', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
   const keys = columns.map((x) => x.key);
   // Columns hidden in the list view, per group button ('' = alphabetical). The sheet always shows all.
@@ -966,6 +965,7 @@ async function tableRoutes({ url, parts, method, me, db, body, settings, t }) {
       const clean = cleanRow(sec.config, body.data, limits, t, safeJson(row.data));
       if (clean.error) return json({ error: clean.error }, 400);
       clean.data[EDITED_BY] = await adminName(db, me);
+      if (sec.config.calendar) clean.data[SOURCE] = safeJson(row.data)[SOURCE] || 'admins';
       await db.batch([
         db.prepare("UPDATE table_rows SET data = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(clean.data), row.id),
         await logChange(db, { section_id: row.section_id, row_id: row.id, action: 'edit', before: rowSnapshot(row), after: JSON.stringify({ data: clean.data, status: row.status }), admin: me }),

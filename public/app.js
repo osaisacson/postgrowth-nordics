@@ -405,8 +405,11 @@
     if (a === 'tags' && b) return { hub: b };
     const sec = tables().find((x) => (x.slug || '').toLowerCase() === a.toLowerCase());
     if (sec && !b) return { table: sec };
+    // Calendars: events are added and edited on a page, like an Obsidian note.
+    if (sec && b === 'new' && sec.config.calendar) return { eventNew: sec };
     if (sec && b) {
       const e = (idx().bySec.get(sec.id) || []).find((x) => x.slug === b);
+      if (e && sec.config.calendar && new URLSearchParams(location.search).has('edit')) return { eventEdit: e };
       return e ? { entry: e } : { missing: path };
     }
     return { page: byName(path) || null, missing: path };
@@ -469,7 +472,7 @@
       return renderLogin();
     }
     const page = route.page;
-    const heading = route.map ? t('Full map') : route.lists ? t('Shared lists') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
+    const heading = route.eventNew ? t('New event') : route.eventEdit ? route.eventEdit.title : route.map ? t('Full map') : route.lists ? t('Shared lists') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
     document.title = heading ? `${heading} - ${S.site.title}` : S.site.title;
     const editing = page && S.editing === page.id && S.site.admin;
     const wide = !!(route.table || route.hub || route.map || route.lists);
@@ -489,7 +492,9 @@
     const right = el('aside', { class: 'right' });
     layout.append(center, right);
 
-    if (route.map) {
+    if (route.eventNew || route.eventEdit) {
+      renderEventEditor(inner, route.eventNew || route.eventEdit.sec, route.eventEdit || null);
+    } else if (route.map) {
       renderMap(inner);
     } else if (route.lists) {
       renderLists(inner);
@@ -1879,7 +1884,11 @@
       if (pills) return el('span', { class: 'pills' }, items, more ? el('span', { class: 'pill pill-more' }, '+' + more) : null);
       return el('span', {}, items.map((n, i) => [i ? ', ' : '', n]));
     }
-    if (col.type === 'long') return el('div', { class: 'long-text', html: richHtml(v) });
+    if (col.type === 'long') {
+      // Admins' calendar events can only be written by admins, so they get the full page Markdown (embeds and all).
+      const trusted = e.sec.config.calendar && e.row.data.source !== 'network';
+      return el('div', { class: 'long-text markdown', html: trusted ? renderMarkdown(v).html : richHtml(v) });
+    }
     if (col.type === 'date') return el('span', {}, formatWhen(v));
     if (col.type === 'image') {
       const src = imageSrc(v);
@@ -2208,7 +2217,7 @@
     tools.append(
       sheet
         ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
-        : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + '?sheet' }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
+        : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + (cfg.calendar ? '/new' : '?sheet') }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
     );
     if (admin && !sheet)
       tools.append(
@@ -2368,6 +2377,154 @@
     draw();
   }
 
+  // ---------- calendar events: add and edit on a page, like an Obsidian note
+  // Title as the heading, an optional image, the other fields as properties, then the description
+  // in the same editor as pages ([[links]] with suggestions).
+  function renderEventEditor(inner, sec, entry) {
+    const cfg = sec.config;
+    const admin = S.site.admin;
+    if (entry && !admin && entry.row.data.source !== 'network') {
+      inner.append(el('p', { class: 'notice' }, t('Only admins can change this event.')));
+      return;
+    }
+    if (!entry && !admin && !cfg.public_add) {
+      inner.append(el('p', { class: 'notice' }, t('Only admins can add events here.')));
+      return;
+    }
+    const data = { ...(entry ? entry.row.data : {}) };
+    const titleCol = colOf(sec, cfg.title) || cols(sec)[0];
+    const longCol = cols(sec).find((c) => c.type === 'long');
+    const imgCol = cols(sec).find((c) => c.type === 'image');
+    const propCols = cols(sec).filter((c) => c !== titleCol && c !== longCol && c !== imgCol && !c.auto && (!c.hidden || admin));
+    const dirty = () => (S.dirty = true);
+
+    const title = el('input', { class: 'title-input page-title', value: data[titleCol.key] || '', placeholder: t('Event title'), 'aria-label': titleCol.label });
+    title.addEventListener('input', dirty);
+
+    // Optional image: admins upload or paste a link, visitors paste a link.
+    const imgBox = el('div', { class: 'event-image-edit' });
+    const fileIn = el('input', { type: 'file', accept: 'image/*', hidden: true });
+    const drawImg = () => {
+      const src = imgCol && imageSrc(data[imgCol.key] || '');
+      imgBox.replaceChildren(
+        ...(src ? [el('img', { class: 'entry-img', src, alt: '' })] : []),
+        el('div', { class: 'image-tools' },
+          admin ? el('button', { class: 'btn', type: 'button', onclick: () => fileIn.click() }, svg(ICON.image, 'width="15" height="15"'), src ? t('Change image') : t('Add image')) : null,
+          el('button', { class: 'btn', type: 'button', onclick: async () => {
+            const v = await dialog({ title: t('Image link'), text: t('A link to an image on the web, starting with https://'), input: { value: /^https:/.test(data[imgCol.key] || '') ? data[imgCol.key] : '', placeholder: 'https://' }, confirm: t('Save') });
+            if (v) { data[imgCol.key] = v.trim(); dirty(); drawImg(); }
+          } }, admin ? t('Image link…') : src ? t('Change image link') : t('Add image link')),
+          src ? el('button', { class: 'btn', type: 'button', onclick: () => { data[imgCol.key] = ''; dirty(); drawImg(); } }, t('Remove image')) : null)
+      );
+    };
+    fileIn.addEventListener('change', async () => {
+      if (!fileIn.files[0]) return;
+      try {
+        data[imgCol.key] = await uploadFile(fileIn.files[0]);
+        dirty();
+        drawImg();
+      } catch (ex) {
+        toast(ex.message, true);
+      }
+      fileIn.value = '';
+    });
+    if (imgCol) drawImg();
+
+    // Properties, like Obsidian's: one row per field.
+    const props = el('dl', { class: 'props props-edit' });
+    const getters = {};
+    for (const c of propCols) {
+      let field;
+      if (c.type === 'date') {
+        const [d, tm] = String(data[c.key] || '').split(' ');
+        const di = el('input', { type: 'date', value: d || '', 'aria-label': c.label });
+        const ti = c.time ? el('input', { type: 'time', value: tm || '', 'aria-label': t('Time (optional)'), title: t('Time (optional)') }) : null;
+        getters[c.key] = () => (di.value ? di.value + (ti && ti.value ? ' ' + ti.value : '') : '');
+        field = el('span', { class: 'prop-date' }, di, ti);
+      } else {
+        const input = el('input', { type: c.type === 'url' ? 'url' : c.type === 'email' ? 'email' : 'text', value: data[c.key] || '', placeholder: c.type === 'url' ? 'https://' : c.hint || '', 'aria-label': c.label });
+        if (c.type === 'tags' || c.type === 'link') attachPicker(input, c);
+        getters[c.key] = () => input.value;
+        field = input;
+      }
+      field.addEventListener('input', dirty);
+      props.append(el('dt', {}, c.label + (c.required ? ' *' : '')), el('dd', {}, field));
+    }
+
+    const host = el('div', { class: 'cm-host markdown event-desc-edit' });
+    let ed = null;
+    const status = el('span', { class: 'save-state' });
+    const save = async () => {
+      const out = { [titleCol.key]: title.value.trim() };
+      for (const [k, get] of Object.entries(getters)) out[k] = get();
+      if (imgCol) out[imgCol.key] = data[imgCol.key] || '';
+      if (longCol) out[longCol.key] = ed ? ed.getValue() : data[longCol.key] || '';
+      if (!out[titleCol.key]) return toast(t('Give the event a title.'), true);
+      const editor_name = await editorName();
+      if (editor_name === undefined) return toast(t('Type your name to save.'), true);
+      status.textContent = t('Saving…');
+      try {
+        const r = entry
+          ? await api('rows/' + entry.row.id, { method: 'PATCH', body: { data: out, editor_name } })
+          : await api('rows', { method: 'POST', body: { section_id: sec.id, data: out, editor_name } });
+        S.dirty = false;
+        await reload();
+        const fresh = idx().entries.get(r.id || (entry && entry.row.id));
+        navigate(fresh ? fresh.url : secUrl(sec), { replace: true });
+      } catch (ex) {
+        status.textContent = '';
+        toast(ex.message, true);
+      }
+    };
+    const cancel = () => { S.dirty = false; navigate(entry ? entry.url : secUrl(sec), { replace: true }); };
+
+    inner.append(
+      el('p', { class: 'crumb' }, el('a', { href: secUrl(sec) }, sec.name)),
+      el('div', { class: 'page-head editor-top' }, title,
+        el('div', { class: 'page-tools' }, status,
+          el('button', { class: 'btn', type: 'button', onclick: cancel }, t('Cancel')),
+          el('button', { class: 'btn primary', type: 'button', onclick: save }, entry ? t('Save') : t('Add event')))),
+      imgCol ? imgBox : null,
+      fileIn,
+      props,
+      longCol ? host : null,
+      el('p', { class: 'hint' }, admin ? t('Type [[ to link to a page, a person or a node. Drag in or paste images.') : [t('Type [[ to link to a page, a person or a node.'), ' ', t('What you write is public.')])
+    );
+    if (longCol)
+      loadEditor()
+        .then(() => {
+          ed = PGSEditor.create(host, {
+            doc: data[longCol.key] || '',
+            placeholder: t('Describe the event…'),
+            fileUrl: (name) => fileUrl(name),
+            hasFile: (name) => hasFile(name),
+            pageExists: (name) => !!byName(name) || !!entryByName(name),
+            completions: (embed) => {
+              const pg = pages().map((p) => ({ value: p.title, hint: sections().find((x) => x.id === p.section_id)?.name || '' }));
+              const fl = S.site.files.map((f) => ({ value: f, hint: t('file') }));
+              const en = [...idx().byTitle.values()].map((x) => ({ value: x.title, hint: x.sec.name }));
+              const tb = tables().map((x) => ({ value: x.name, hint: t('table') }));
+              return embed ? (admin ? [...fl, ...pg] : []) : [...pg, ...tb, ...en];
+            },
+            onChange: dirty,
+            onSave: save,
+            onFiles: admin
+              ? async (files, insert) => {
+                  for (const f of files) {
+                    try {
+                      insert(`![[${await uploadFile(f)}]]\n`);
+                    } catch (ex) {
+                      toast(ex.message, true);
+                    }
+                  }
+                }
+              : null,
+          });
+        })
+        .catch((ex) => toast(ex.message, true));
+    if (!entry) title.focus();
+  }
+
   // ---------- calendars: a list of upcoming and past events
   function renderCalendar(inner, sec) {
     const cfg = sec.config;
@@ -2424,7 +2581,7 @@
     };
     inner.append(
       block(cfg.admin_label || t('Events'), all.filter((e) => e.row.data.source !== 'network')),
-      block(cfg.network_label || t('From the network'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Events added by people in the network.'), ' ', el('a', { href: secUrl(sec) + '?sheet=1' }, t('Add yours'))] : null)
+      block(cfg.network_label || t('From the network'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Events added by people in the network.'), ' ', el('a', { href: secUrl(sec) + '/new' }, t('Add yours'))] : null)
     );
     if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
   }
@@ -2911,7 +3068,9 @@
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, e.title));
     const tools = el('div', { class: 'page-tools' });
     // Rows are edited in the table itself (same columns, shared lists and names as everywhere else).
-    if (admin || (cfg.public_edit && !e.pending)) tools.append(el('a', { class: 'btn', href: secUrl(sec) + '?sheet=1&row=' + e.row.id }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in the table')));
+    if (cfg.calendar) {
+      if (admin || (cfg.public_edit && e.row.data.source === 'network')) tools.append(el('a', { class: 'btn', href: e.url + '?edit' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')));
+    } else if (admin || (cfg.public_edit && !e.pending)) tools.append(el('a', { class: 'btn', href: secUrl(sec) + '?sheet=1&row=' + e.row.id }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in the table')));
     if (admin) {
       if (e.pending) tools.append(el('button', { class: 'btn primary', type: 'button', onclick: () => approveRow(e) }, t('Approve')));
       tools.append(
