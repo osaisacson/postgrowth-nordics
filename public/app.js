@@ -2141,23 +2141,30 @@
       const shown = live.filter((e) => !q || q.split(' ').every((w) => norm(visibleCols(sec).map((c) => e.row.data[c.key] || '').join(' ')).includes(w)));
       box.replaceChildren();
       if (!shown.length) return box.append(el('p', { class: 'muted' }, live.length ? t('Nothing matches that search.') : t('Nothing here yet.')));
-      for (const [name, es] of groupEntries(sec, shown, groupKey)) {
-        if (name) box.append(el('h2', { class: 'group-title' }, name));
-        if (cfg.layout === 'list') {
+      const grouped = groupEntries(sec, shown, groupKey);
+      if (cfg.layout === 'list') {
+        for (const [name, es] of grouped) {
+          if (name) box.append(el('h2', { class: 'group-title' }, name));
           box.append(el('ul', { class: 'plain-list' }, es.map((e) => el('li', { 'data-href': e.url }, el('a', { class: 'row-link', href: e.url }, e.title)))));
-          continue;
         }
-        box.append(
+        return;
+      }
+      // One table with one header row; each group is a divider row in it, so the columns line up
+      // across groups and the headers are not repeated.
+      const span = shownCols.length;
+      box.append(
+        el(
+          'div',
+          { class: 'table-wrap' },
           el(
-            'div',
-            { class: 'table-wrap' },
-            el(
-              'table',
-              { class: 'data' },
-              el('thead', {}, el('tr', {}, shownCols.map(th))),
+            'table',
+            { class: 'data' + (grouped.some(([n]) => n) ? ' grouped' : '') },
+            el('thead', {}, el('tr', {}, shownCols.map(th))),
+            grouped.map(([name, es]) =>
               el(
                 'tbody',
                 {},
+                name ? el('tr', { class: 'group-row' }, el('th', { colspan: span, scope: 'rowgroup' }, name, el('span', { class: 'group-count' }, String(es.length)))) : null,
                 es.map((e) =>
                   el(
                     'tr',
@@ -2168,11 +2175,15 @@
               )
             )
           )
-        );
-        // Narrow screens: compact cards instead of the table.
-        const meta = shownCols.filter((c) => c.key !== cfg.title && !asBadges(c) && c.type !== 'long');
-        const chip = shownCols.find((c) => c.key !== cfg.title && asBadges(c));
-        box.append(
+        )
+      );
+      // Narrow screens: compact cards instead of the table.
+      const meta = shownCols.filter((c) => c.key !== cfg.title && !asBadges(c) && c.type !== 'long');
+      const chip = shownCols.find((c) => c.key !== cfg.title && asBadges(c));
+      const cards = el('div', { class: 'cards-block' });
+      for (const [name, es] of grouped) {
+        if (name) cards.append(el('h2', { class: 'group-title' }, name));
+        cards.append(
           el(
             'ul',
             { class: 'cards' },
@@ -2188,6 +2199,7 @@
           )
         );
       }
+      box.append(cards);
     };
     search.addEventListener('input', () => {
       st.query = search.value;
