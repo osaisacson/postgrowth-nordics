@@ -680,3 +680,12 @@ table.sheet tr.row-locked .cell { color: var(--text-muted); }
 /* Human check (Turnstile) */
 .human-check { position: fixed; right: 16px; bottom: 16px; z-index: 1100; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.15); padding: 10px 14px; font-size: 13px; color: var(--text-muted); }
 .human-check p { margin: 0 0 6px; }
+
+/* Grouping: the pen next to the group buttons, and its dialog. */
+.group-bar .icon-btn { margin-left: -8px; }
+.group-pick { display: flex; flex-direction: column; gap: 2px; margin: 8px 0 4px; }
+.group-pick-row { display: flex; align-items: center; gap: 4px; padding: 4px 0; border-bottom: 1px solid var(--line, #eee); }
+.group-pick-row label { flex: 1; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.group-pick-row .icon-btn:disabled { opacity: .25; cursor: default; }
+.group-pick-row label { justify-content: flex-start; text-align: left; margin: 0; font-weight: 400; }
+.group-pick-row input[type=checkbox] { width: auto; height: auto; margin: 0; padding: 0; flex: none; box-shadow: none; border: 0; }
