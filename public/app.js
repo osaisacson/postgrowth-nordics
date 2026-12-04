@@ -579,7 +579,7 @@
       if (v) await saveSetting('site_title', v);
     }, 'pen')) : siteTitle);
     const tagline = (S.site.settings && S.site.settings.tagline) || '';
-    if (tagline || S.site.admin) left.append(editable(el('div', { class: 'tagline' }, tagline), tagline, (v) => saveSetting('tagline', v), { placeholder: t('Add a tagline') }));
+    if (tagline) left.append(editable(el('div', { class: 'tagline' }, tagline), tagline, (v) => saveSetting('tagline', v)));
     const nav = el('nav', { class: 'nav', 'aria-label': t('Sections') });
     const admin = S.site.admin;
     const h = home();
