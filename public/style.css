@@ -713,3 +713,20 @@ table.sheet tr.row-locked .cell { color: var(--text-muted); }
 .nav-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .nav-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
 .nav-row.drop-into { background: var(--accent-soft); }
+
+/* Tables: quiet and airy. No lines between rows; rows are separated by space and a soft hover. */
+table.data th { border-bottom: 0; padding: 10px 16px 6px; color: #9a9a9a; }
+table.data td { border-bottom: 0; padding: 10px 16px; }
+table.data tbody tr:not(.group-row):hover { background: #f7f8f7; }
+table.data tbody tr:not(.group-row) td:first-child { border-radius: 8px 0 0 8px; }
+table.data tbody tr:not(.group-row) td:last-child { border-radius: 0 8px 8px 0; }
+table.data.grouped tr.group-row th { border-bottom: 0; padding: 30px 16px 6px; font-size: 1.05rem; color: var(--text-muted); }
+table.data.grouped tbody:first-of-type tr.group-row th { padding-top: 8px; }
+.group-title { border-bottom: 0; padding-bottom: 4px; font-size: 1.1rem; color: var(--text-muted); margin-top: 28px; }
+.plain-list li { border-bottom: 0; padding: 8px 16px; border-radius: 8px; }
+.plain-list li:hover { background: #f7f8f7; }
+/* Admin-only controls stay small, so the table itself leads. */
+.admin-bar .segmented { padding: 3px; }
+.admin-bar .segmented button { font-size: .78rem; padding: 4px 12px; }
+.admin-bar .group-label { font-size: 12.5px; }
+.chip-btn.solid { border-style: solid; color: var(--text); }

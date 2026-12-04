@@ -573,11 +573,7 @@
   // ---------- left nav
   function renderLeft(page, route = currentRoute()) {
     const left = el('aside', { class: 'left' });
-    const siteTitle = el('a', { class: 'site-title', href: '/' }, S.site.title);
-    left.append(S.site.admin ? el('div', { class: 'site-title-row' }, siteTitle, iconBtn('edit', t('Change the site name'), async () => {
-      const v = await dialog({ title: t('Site name'), text: t('Shown at the top of the menu and in the browser tab.'), input: { value: S.site.title }, confirm: t('Save') });
-      if (v) await saveSetting('site_title', v);
-    }, 'pen')) : siteTitle);
+    left.append(el('a', { class: 'site-title', href: '/' }, S.site.title));
     const tagline = (S.site.settings && S.site.settings.tagline) || '';
     if (tagline) left.append(editable(el('div', { class: 'tagline' }, tagline), tagline, (v) => saveSetting('tagline', v)));
     const nav = el('nav', { class: 'nav', 'aria-label': t('Sections') });
@@ -1270,6 +1266,7 @@
     const port = el('input', { value: s.smtp_port || '465', placeholder: '465' });
     const user = el('input', { value: s.smtp_user, placeholder: t('login name / email'), autocomplete: 'off' });
     const pass = el('input', { type: 'password', placeholder: s.smtp_pass_set ? t('•••••••• (saved, leave empty to keep)') : t('password / app password'), autocomplete: 'new-password' });
+    const title = el('input', { value: s.site_title || '', required: true });
     const lang = el('select', {}, el('option', { value: 'en' }, 'English'), el('option', { value: 'sv' }, 'Svenska'));
     lang.value = s.language || 'en';
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
@@ -1287,6 +1284,7 @@
     const testNote = el('div', { class: 'admin-note' });
 
     const collect = () => ({
+      site_title: title.value,
       language: lang.value,
       visitor_password: gate.value,
       limits: Object.fromEntries(Object.entries(limitInputs).map(([k, i]) => [k, i.value])),
@@ -1340,6 +1338,7 @@
         },
       },
       el('h3', {}, t('Settings')),
+      field(t('Site name'), title, t('Shown at the top of the menu and in the browser tab.')),
       field(t('Language'), lang, t('The language of menus and buttons. Your own texts are not translated.')),
       field(t('Google Sheet'), gsheet, t('The open Google Sheet that holds the tables, one tab per table. Share it as "Anyone with the link can edit" so people can add themselves.')),
       field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
@@ -1375,7 +1374,7 @@
     dlg.addEventListener('close', () => dlg.remove());
     document.body.append(dlg);
     dlg.showModal();
-    lang.focus();
+    title.focus();
   }
   async function logout() {
     if (S.dirty && !(await confirmDlg(t('Unsaved changes'), t('Log out anyway?'), t('Log out')))) return;
@@ -2435,7 +2434,7 @@
       inner.append(
         el(
           'div',
-          { class: 'group-bar' },
+          { class: 'group-bar admin-bar' },
           el('span', { class: 'group-label' }, t('Visual options')),
           el(
             'div',
@@ -2447,13 +2446,18 @@
         )
       );
     // Admins: columns hidden in this view, one click to show them again.
-    const hiddenCols = admin && mode === 'head' ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey && !c.auto) : [];
-    if (hiddenCols.length)
+    // Admins: the columns. With headers, only the hidden ones are listed (to show again); without
+    // headers, every column is listed too, with its menu, since there is no header to click.
+    const hiddenCols = admin && mode !== 'list' ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey && !c.auto) : [];
+    const listedCols = admin && mode === 'nohead' ? shownCols : [];
+    if (hiddenCols.length || listedCols.length)
       inner.append(
         el(
           'div',
           { class: 'hidden-cols' },
-          el('span', { class: 'muted' }, t('Hidden columns:')),
+          listedCols.length ? el('span', { class: 'muted' }, t('Columns:')) : null,
+          listedCols.map((c) => el('button', { type: 'button', class: 'chip-btn solid', title: t('Column options'), onclick: (e) => viewColumnMenu(e.currentTarget, sec, c) }, c.label, svg(caret, 'width="11" height="11"'))),
+          hiddenCols.length ? el('span', { class: 'muted' }, listedCols.length ? t('Hidden:') : t('Hidden columns:')) : null,
           hiddenCols.map((c) =>
             el('button', { type: 'button', class: 'chip-btn', title: t('Show "{name}" in the table', { name: c.label }), onclick: () => setHidden(sec, c.key, false) }, svg(ICON.plus, 'width="11" height="11"'), c.label)
           )
