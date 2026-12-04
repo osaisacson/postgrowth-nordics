@@ -554,28 +554,19 @@ table.data .col-tags { min-width: 14em; }
 table.data .col-long { min-width: 18em; }
 table.data th.col-title { white-space: nowrap; }
 
-/* Fields an admin hid on row pages: faded, with an eye to show them again */
-.page-hidden { opacity: .45; }
-.field-eye { vertical-align: middle; margin-left: 6px; }
-.props dd { position: relative; }
-.props dd:has(> .field-eye) { padding-right: 34px; }
-.props dd .field-eye { position: absolute; right: 0; top: 0; margin: 0; }
-.props dd .field-eye, .long-label .field-eye { opacity: .35; transition: opacity .15s; }
-.props dd:hover .field-eye, .props dd.page-hidden .field-eye, .long-label:hover .field-eye, .page-hidden > .long-label .field-eye, .field-eye:focus { opacity: 1; }
-.entry-img-wrap { position: relative; }
-.entry-img-wrap .field-eye { position: absolute; top: 8px; right: 8px; background: #fff; }
-
-/* Admin options on table and calendar pages: one panel at the top that folds away */
-.admin-panel { margin: -12px 0 20px; border: 1px dashed var(--border); border-radius: 10px; background: #fbfcfb; font-family: var(--font); font-size: 13px; }
-.admin-panel > summary { cursor: pointer; padding: 8px 14px; color: var(--text-muted); list-style: none; user-select: none; }
-.admin-panel > summary::-webkit-details-marker { display: none; }
-.admin-panel > summary::before { content: '▸'; display: inline-block; width: 1em; transition: transform .15s; }
-.admin-panel[open] > summary::before { transform: rotate(90deg); }
-.admin-panel .ap { padding: 2px 14px 12px; display: grid; gap: 10px; }
-.admin-panel .ap-row { display: grid; grid-template-columns: 90px 1fr; gap: 12px; align-items: start; }
-.admin-panel .ap-label { color: var(--text-muted); padding-top: 5px; }
-.admin-panel .ap-body { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.admin-panel .ap-hint { flex-basis: 100%; }
-.admin-panel a.chip-btn { text-decoration: none; color: inherit; }
-.admin-panel .chip-btn.danger { color: var(--danger, #b3261e); margin-left: auto; }
-@media (max-width: 640px) { .admin-panel .ap-row { grid-template-columns: 1fr; gap: 4px; } }
+/* Table settings dialog */
+.ts .ts-cols { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.ts .ts-row { display: grid; grid-template-columns: minmax(120px, 1.3fr) minmax(150px, 1.4fr) 64px 76px 64px 56px; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid #f0f0f0; font-size: 14px; }
+.ts .ts-row:first-child { border-top: 0; }
+.ts .ts-head { background: var(--bg-soft); font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+.ts .ts-head span:nth-child(n+3) { text-align: center; }
+.ts .ts-row > input[type=checkbox] { width: 16px; height: 16px; margin: 0 auto; padding: 0; }
+.ts .ts-name small { display: block; color: var(--text-faint); font-size: 11.5px; }
+.ts .ts-type { display: flex; flex-direction: column; gap: 4px; }
+.ts .ts-type select { margin: 0; padding: 4px 6px; font-size: 13px; }
+.ts .ts-move { display: flex; gap: 2px; justify-content: flex-end; }
+.ts .ts-move .icon-btn:disabled { opacity: .25; cursor: default; }
+.ts .ts-sheet { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ts .actions .btn.danger { border-color: transparent; }
+@media (max-width: 640px) { .ts .ts-row { grid-template-columns: 1fr 1fr 40px 40px 40px; } .ts .ts-move { display: none; } }
+.ts input[type=checkbox] { accent-color: var(--accent); }

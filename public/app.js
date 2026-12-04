@@ -106,12 +106,6 @@
     await reload();
     render();
   };
-  const renameSection = async (sec, name) => {
-    const r = await api('sections/' + sec.id, { method: 'PATCH', body: { name } });
-    await reload();
-    if (currentRoute().table) history.replaceState(null, '', '/' + r.slug);
-    render();
-  };
   function loadOpen() {
     try { return new Set(JSON.parse(localStorage.getItem('site-open') || '[]')); } catch { return new Set(); }
   }
@@ -1637,10 +1631,6 @@
   }
 
 
-  // ---------- tables from the Google Sheet
-  // Both share one list of columns: adding, renaming or moving a column in the sheet changes the view too.
-  // Hiding a column only affects the view, and is remembered separately for each group button.
-  const caret = '<path d="m6 9 6 6 6-6"/>';
   ICON.grid = '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M9.5 4.5v15"/>';
 
   async function saveConfig(sec, change) {
@@ -1677,6 +1667,7 @@
     } else if (cfg.calendar && admin) {
       tools.append(el('a', { class: 'btn primary', href: secUrl(sec) + '/new' }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
     }
+    if (admin) tools.append(el('button', { class: 'btn', type: 'button', onclick: () => tableSettings(sec) }, svg(ICON.edit, 'width="15" height="15"'), cfg.calendar ? t('Edit calendar') : t('Edit table')));
     head.append(tools);
     inner.append(head);
     if (cfg.intro) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
@@ -1696,8 +1687,6 @@
     const hidden = hiddenIn(sec, groupKey);
     let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key) && !c.auto);
     if (!shownCols.length && cols(sec).length) shownCols = [colOf(sec, cfg.title) || cols(sec)[0]];
-    const mode = cfg.layout === 'list' ? 'list' : cfg.hide_headers ? 'nohead' : 'head';
-    if (admin) inner.append(adminPanel(sec, { groupKey, hidden, mode }));
     tableHead(inner, sec);
     if (sec.sheet_error)
       inner.append(el('p', { class: 'notice' }, admin ? [t('The Google Sheet tab could not be read: {error}', { error: sec.sheet_error }), ' ', el('a', { href: '#', onclick: (ev) => { ev.preventDefault(); linkTab(sec); } }, t('Link the tab again…'))] : t('This list could not be loaded right now. Please try again in a minute.')));
@@ -1938,7 +1927,6 @@
 
   // ---------- calendars: a list of upcoming and past events
   function renderCalendar(inner, sec) {
-    if (S.site.admin) inner.append(adminPanel(sec));
     tableHead(inner, sec);
     const dateCol = cols(sec).find((c) => c.type === 'date');
     const endCol = cols(sec).filter((c) => c.type === 'date')[1];
@@ -1986,99 +1974,6 @@
     if (past.length) inner.append(el('details', { class: 'cal-past' }, el('summary', {}, t('Past events ({n})', { n: past.length })), el('ul', { class: 'events' }, past.map(card))));
   }
 
-  const setHidden = (sec, key, hide) =>
-    saveConfig(sec, (cfg) => {
-      cfg.columns.find((y) => y.key === key).list = !hide;
-    });
-
-  // Which columns the table can be grouped by, and in what order; the first is how the table opens.
-  function editGroups(sec) {
-    const cfg = sec.config;
-    const cands = cfg.columns.filter((c) => ['text', 'tags', 'link', 'date'].includes(c.type) && !c.auto && c.key !== cfg.title).map((c) => c.key);
-    const cur = (cfg.groups || []).filter((g) => g === '' || cands.includes(g));
-    let items = [...cur, ...[...cands, ''].filter((k) => !cur.includes(k))].map((k) => ({ k, on: cur.includes(k) }));
-    if (!cur.length) items = items.map((x) => ({ ...x, on: x.k === '' }));
-    const dlg = el('dialog', { class: 'dlg' });
-    const list = el('div', { class: 'group-pick' });
-    const draw = () =>
-      list.replaceChildren(
-        ...items.map((x, i) =>
-          el(
-            'div',
-            { class: 'group-pick-row' },
-            el('label', {}, el('input', { type: 'checkbox', checked: x.on, onchange: (e) => (x.on = e.target.checked) }), x.k ? colOf(sec, x.k)?.label || x.k : t('Alphabetically (no groups)')),
-            el('button', { type: 'button', class: 'icon-btn', title: t('Move up'), 'aria-label': t('Move up'), disabled: i === 0, onclick: () => { [items[i - 1], items[i]] = [items[i], items[i - 1]]; draw(); } }, '↑'),
-            el('button', { type: 'button', class: 'icon-btn', title: t('Move down'), 'aria-label': t('Move down'), disabled: i === items.length - 1, onclick: () => { [items[i + 1], items[i]] = [items[i], items[i + 1]]; draw(); } }, '↓')
-          )
-        )
-      );
-    draw();
-    dlg.append(
-      el(
-        'form',
-        { method: 'dialog' },
-        el('h3', {}, t('Group the table')),
-        el('p', {}, t('Each ticked column becomes a button above the table. The first one is how the table opens.')),
-        list,
-        el('div', { class: 'actions' }, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, t('Cancel')), el('button', { class: 'btn primary', value: 'ok' }, t('Save')))
-      )
-    );
-    dlg.addEventListener('close', async () => {
-      const ok = dlg.returnValue === 'ok';
-      dlg.remove();
-      if (!ok) return;
-      const gs = items.filter((x) => x.on).map((x) => x.k);
-      tableState[sec.id] = { ...(tableState[sec.id] || {}), group: 0 };
-      await saveConfig(sec, (x) => (x.groups = gs.length === 1 && gs[0] === '' ? [] : gs));
-    });
-    document.body.append(dlg);
-    dlg.showModal();
-  }
-
-  // The caret on a column in the view: how it shows, hiding, and group buttons.
-  function viewColumnMenu(anchor, sec, c) {
-    const cfg = sec.config;
-    // Moving steps past columns hidden in the table, so each move is visible.
-    const i = cfg.columns.findIndex((x) => x.key === c.key);
-    const shown = (x) => (x.list || x.key === cfg.title) && !x.auto && !x.hidden;
-    let left = i - 1, right = i + 1;
-    while (left >= 0 && !shown(cfg.columns[left])) left--;
-    while (right < cfg.columns.length && !shown(cfg.columns[right])) right++;
-    const move = (to) =>
-      saveConfig(sec, (x) => {
-        const [col] = x.columns.splice(i, 1);
-        x.columns.splice(to, 0, col);
-      });
-    const types = COLUMN_TYPES();
-    showMenu(anchor, [
-      { label: c.label },
-      {
-        text: t('Type: {type}…', { type: (types.find((o) => o.value === c.type) || { label: c.type }).label }),
-        run: async () => {
-          const v = await dialog({ title: t('Type of "{name}"', { name: c.label }), text: t('How the values show on the site. The sheet is not changed.'), select: { options: types, value: c.type }, confirm: t('Save') });
-          if (!v || v === c.type) return;
-          if (v !== 'link') return saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).type = v));
-          const others = tables().filter((x) => x.id !== sec.id);
-          if (!others.length) return toast(t('There is no other table to link to yet.'), true);
-          const to = await dialog({ title: t('Link to which table?'), text: t('Values that match the name of a row in that table become links to it.'), select: { options: others.map((x) => ({ value: String(x.id), label: x.name })), value: String(c.link_to || others[0].id) }, confirm: t('Save') });
-          if (to) await saveConfig(sec, (x) => { const col = x.columns.find((y) => y.key === c.key); col.type = 'link'; col.link_to = parseInt(to, 10); });
-        },
-      },
-      ...(['tags', 'link'].includes(c.type) ? [{ text: t('Show as badges'), check: asBadges(c), run: () => saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).display = asBadges(c) ? 'text' : 'badges')) }] : []),
-      '-',
-      ...(c.key !== cfg.title ? [{ text: t('Hide in the table'), run: () => setHidden(sec, c.key, true) }] : []),
-      ...(left >= 0 ? [{ text: t('Move left'), run: () => move(left) }] : []),
-      ...(right < cfg.columns.length ? [{ text: t('Move right'), run: () => move(right) }] : []),
-      '-',
-      { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
-    ]);
-  }
-
-  // A whole table row or card opens the entry (its name is the real link for keyboards and screen readers).
-  document.addEventListener('click', (e) => {
-    const row = e.target.closest('tr[data-href], li[data-href]');
-    if (row && !e.target.closest('a, button')) navigate(row.dataset.href);
-  });
 
   function renderEntry(inner, right, e) {
     const sec = e.sec;
@@ -2098,25 +1993,14 @@
     head.append(tools);
     inner.append(head);
 
-    // Admins choose which fields show on these pages, with the eye next to each field. Hidden
-    // fields stay visible (faded) to admins only, so they can be shown again.
-    const eye = (c) =>
-      admin
-        ? iconBtn(c.page_hidden ? 'eyeOff' : 'eye', c.page_hidden ? t('Show "{name}" on these pages', { name: c.label }) : t('Hide "{name}" on these pages', { name: c.label }), () =>
-            saveConfig(sec, (x) => {
-              const col = x.columns.find((y) => y.key === c.key);
-              col.page_hidden = !c.page_hidden;
-            }), 'pen field-eye')
-        : null;
     const props = el('dl', { class: 'props' });
     const longs = [];
     for (const c of visibleCols(sec)) {
       if (c.key === cfg.title || c.auto) continue;
-      if (c.page_hidden && !admin) continue;
-      const off = c.page_hidden ? ' page-hidden' : '';
+      if (c.page_hidden) continue; // hidden on row pages in the table's settings
       if (c.type === 'image') {
         const src = imageSrc(e.row.data[c.key] || '');
-        if (src) inner.append(el('div', { class: 'entry-img-wrap' + off }, el('img', { class: 'entry-img', src, alt: '' }), eye(c)));
+        if (src) inner.append(el('img', { class: 'entry-img', src, alt: '' }));
         continue;
       }
       if (c.type === 'long') {
@@ -2124,7 +2008,7 @@
         continue;
       }
       const v = valueNode(e, c);
-      if (v) props.append(el('dt', { class: off.trim() }, c.label + (c.hidden ? ' (' + t('admins only') + ')' : '')), el('dd', { class: off.trim() }, v, eye(c)));
+      if (v) props.append(el('dt', {}, c.label + (c.hidden ? ' (' + t('admins only') + ')' : '')), el('dd', {}, v));
     }
     // Backlinks: rows in other tables that link here, and pages that [[link]] here.
     const I = idx();
@@ -2143,10 +2027,8 @@
     if (pagesHere.length) props.append(el('dt', {}, t('Mentioned in')), el('dd', {}, pagesHere.map((p, i) => [i ? ', ' : '', el('a', { href: pageUrl(p) }, p.title)])));
     if (props.children.length) inner.append(props);
     for (const c of longs) {
-      const box = el('div', { class: c.page_hidden ? 'page-hidden' : '' });
-      if (longs.length > 1 || admin) box.append(el('h3', { class: 'long-label' }, c.label, eye(c)));
-      box.append(valueNode(e, c));
-      inner.append(box);
+      if (longs.length > 1) inner.append(el('h3', { class: 'long-label' }, c.label));
+      inner.append(valueNode(e, c));
     }
 
     if (e.row.updated_at) inner.append(lastEdited(e.row.data.edited_by, e.row.updated_at));
@@ -2269,85 +2151,128 @@
     },
   });
 
-  // Everything only admins can change on a table or calendar page, in one panel at the top that
-  // folds away (open or closed is remembered on this device).
-  const PANEL_KEY = 'pgs:admin-panel';
-  function adminPanel(sec, view = {}) {
-    const cfg = sec.config;
-    let open = false;
-    try { open = localStorage.getItem(PANEL_KEY) === '1'; } catch {}
-    const panel = el('details', { class: 'admin-panel', open });
-    panel.addEventListener('toggle', () => { try { localStorage.setItem(PANEL_KEY, panel.open ? '1' : '0'); } catch {} });
-    const row = (label, ...kids) => el('div', { class: 'ap-row' }, el('span', { class: 'ap-label' }, label), el('div', { class: 'ap-body' }, ...kids));
-    const btn = (text, run, cls = '') => el('button', { type: 'button', class: 'chip-btn solid ' + cls, onclick: run }, text);
-    const ask = (title, value, key, text = '') => async () => {
-      const v = await dialog({ title, text, input: { value }, confirm: t('Save') });
-      if (v != null && v.trim()) await saveConfig(sec, (x) => (x[key] = v.trim()));
-    };
-    const rename = async () => {
-      const v = await dialog({ title: t('Rename the page'), input: { value: sec.name }, confirm: t('Save') });
-      if (v && v.trim() && v.trim() !== sec.name) await renameSection(sec, v.trim());
-    };
-    const del = cfg.sheet
-      ? async () => {
-          const ok = await confirmDlg(t('Delete "{name}"?', { name: sec.name }), t('This deletes the page here on the site. The Google Sheet is not affected: the tab and its rows stay as they are.'), t('Delete'), true);
-          if (!ok) return;
-          await api('sections/' + sec.id, { method: 'DELETE' });
-          await reload();
-          navigate('/', { replace: true });
-        }
-      : deleteTableItem(sec, '', t('The calendar and all its {n} events are deleted for good. Type the name of the calendar to confirm.')).run;
-    panel.append(el('summary', {}, t('Admin options')));
-    const body = el('div', { class: 'ap' });
-    panel.append(body);
-    body.append(
-      row(
-        t('Page'),
-        btn(t('Rename…'), rename),
-        cfg.calendar ? null : btn(t('Search box text…'), ask(t('Search box text'), cfg.search_placeholder || t('Search…'), 'search_placeholder')),
-        btn(t('Button text…'), ask(t('Button text'), addLabel(sec), 'add_label', cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : '')),
-        cfg.sheet ? (sec.sheet_url && !sec.sheet_error ? el('a', { class: 'chip-btn solid', href: sec.sheet_url, target: '_blank', rel: 'noopener' }, t('Open the Google Sheet tab')) : btn(t('Link a Google Sheet tab…'), () => linkTab(sec))) : null,
-        btn(cfg.calendar ? t('Delete the calendar') : t('Delete page'), del, 'danger')
-      )
-    );
-    if (cfg.calendar) return panel;
-    const groups = (cfg.groups || []).filter(Boolean);
-    body.append(
-      row(t('Group by'), el('span', { class: 'muted' }, groups.length ? groups.map((g) => colOf(sec, g)?.label || g).join(', ') : t('Not grouped')), btn(t('Choose…'), () => editGroups(sec))),
-      row(
-        t('Look'),
-        el(
-          'div',
-          { class: 'segmented', role: 'group' },
-          [['head', t('Column headers')], ['nohead', t('No column headers')], ['list', t('Plain list')]].map(([m, label]) =>
-            el('button', { type: 'button', 'aria-pressed': String(m === view.mode), onclick: () => m !== view.mode && saveConfig(sec, (x) => ((x.layout = m === 'list' ? 'list' : 'table'), (x.hide_headers = m === 'nohead'))) }, label)
-          )
-        )
-      )
-    );
-    if (view.mode !== 'list') {
-      const all = visibleCols(sec).filter((c) => !c.auto && c.key !== view.groupKey);
-      body.append(
-        row(
-          t('Columns'),
-          all.map((c) =>
-            view.hidden.has(c.key)
-              ? el('button', { type: 'button', class: 'chip-btn', title: t('Show "{name}" in the table', { name: c.label }), onclick: () => setHidden(sec, c.key, false) }, svg(ICON.plus, 'width="11" height="11"'), c.label)
-              : el('button', { type: 'button', class: 'chip-btn solid', title: t('Column options'), onclick: (e) => viewColumnMenu(e.currentTarget, sec, c) }, c.label, svg(caret, 'width="11" height="11"'))
-          ),
-          el('small', { class: 'muted ap-hint' }, t('Dashed columns are hidden in the table; click one to show it.'))
+  // All of a table's (or calendar's) settings in one dialog: name, texts, grouping, layout and
+  // columns. Opened with the Settings button next to the page title.
+  function tableSettings(sec) {
+    const cfg = JSON.parse(JSON.stringify(sec.config));
+    const dlg = el('dialog', { class: 'dlg dlg-xl' });
+    const field = (label, input, hint) => el('div', { class: 'field' }, el('label', {}, label), input, hint ? el('small', {}, hint) : null);
+    const name = el('input', { value: sec.name, required: true });
+    const button = el('input', { value: addLabel(sec) });
+    const search = el('input', { value: cfg.search_placeholder || '', placeholder: t('Search…') });
+    const form = el('form', { class: 'ts' });
+    form.append(el('h3', {}, cfg.calendar ? t('Edit calendar') : t('Edit table')));
+    form.append(field(t('Name'), name), field(t('Button text'), button, cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : ''));
+    if (cfg.sheet) {
+      form.append(field(t('Search box text'), search));
+      form.append(
+        field(
+          t('Google Sheet tab'),
+          el('div', { class: 'ts-sheet' },
+            sec.sheet_url && !sec.sheet_error ? el('a', { href: sec.sheet_url, target: '_blank', rel: 'noopener' }, t('Open the tab in Google Sheets') + ' ↗') : el('span', { class: 'err' }, t('Not linked')),
+            el('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); linkTab(sec); } }, t('Change…')))
         )
       );
+      // How the table looks.
+      const mode = cfg.layout === 'list' ? 'list' : cfg.hide_headers ? 'nohead' : 'head';
+      const look = el('select', {}, [['head', t('Table with column headers')], ['nohead', t('Table without column headers')], ['list', t('List of names only')]].map(([v, l]) => el('option', { value: v, selected: v === mode }, l)));
+      form.append(field(t('Layout'), look));
+      // Columns: one row each, in the table's order.
+      const groupable = (c) => ['text', 'tags', 'link', 'date'].includes(c.type) && c.key !== cfg.title;
+      const groups = new Set((cfg.groups || []).filter(Boolean));
+      const startAlpha = (cfg.groups || [])[0] === '' || !groups.size;
+      const cols = cfg.columns.filter((c) => !c.auto);
+      const types = COLUMN_TYPES();
+      const others = tables().filter((x) => x.id !== sec.id && !x.config.calendar);
+      const box = el('div', { class: 'ts-cols' });
+      const draw = () => {
+        box.replaceChildren(
+          el('div', { class: 'ts-row ts-head' }, el('span', {}, t('Column')), el('span', {}, t('Type')), el('span', { title: t('Shown as a column in the table') }, t('In table')), el('span', { title: t('Shown on each row’s own page') }, t('On row page')), el('span', { title: t('A button above the table that groups the rows by this column') }, t('Group by')), el('span', {})),
+          ...cols.map((c, i) => {
+            const isTitle = c.key === cfg.title;
+            const type = el('select', { 'aria-label': t('Type'), disabled: isTitle, onchange: (e) => { c.type = e.target.value; if (c.type === 'link' && !c.link_to && others[0]) c.link_to = others[0].id; draw(); } }, types.map((o) => el('option', { value: o.value, selected: o.value === c.type }, o.label)));
+            const linkTo = c.type === 'link' ? el('select', { 'aria-label': t('Link to which table?'), onchange: (e) => (c.link_to = parseInt(e.target.value, 10)) }, others.map((x) => el('option', { value: x.id, selected: x.id === c.link_to }, '→ ' + x.name))) : null;
+            const check = (on, set, disabled) => el('input', { type: 'checkbox', checked: on, disabled, onchange: (e) => set(e.target.checked) });
+            return el(
+              'div',
+              { class: 'ts-row' },
+              el('span', { class: 'ts-name' }, c.label, isTitle ? el('small', {}, t('row name')) : null),
+              el('span', { class: 'ts-type' }, type, linkTo),
+              check(isTitle || !!c.list, (v) => (c.list = v), isTitle),
+              check(isTitle || !c.page_hidden, (v) => (c.page_hidden = !v), isTitle),
+              check(groups.has(c.key), (v) => (v ? groups.add(c.key) : groups.delete(c.key)), !groupable(c)),
+              el('span', { class: 'ts-move' },
+                el('button', { type: 'button', class: 'icon-btn', title: t('Move up'), 'aria-label': t('Move up'), disabled: i === 0, onclick: () => { [cols[i - 1], cols[i]] = [cols[i], cols[i - 1]]; draw(); } }, '↑'),
+                el('button', { type: 'button', class: 'icon-btn', title: t('Move down'), 'aria-label': t('Move down'), disabled: i === cols.length - 1, onclick: () => { [cols[i + 1], cols[i]] = [cols[i], cols[i + 1]]; draw(); } }, '↓'))
+            );
+          })
+        );
+      };
+      draw();
+      const opens = el('select', {}, el('option', { value: 'first', selected: !startAlpha }, t('the first grouping')), el('option', { value: 'alpha', selected: startAlpha }, t('alphabetically')));
+      form.append(
+        el('div', { class: 'field' }, el('label', {}, t('Columns')), box, el('small', {}, t('Column names and order come from the sheet; here you choose how they show on the site. The sheet is not changed.'))),
+        field(t('The table opens'), opens)
+      );
+      form._collect = (x) => {
+        x.layout = look.value === 'list' ? 'list' : 'table';
+        x.hide_headers = look.value === 'nohead';
+        x.search_placeholder = search.value.trim();
+        const auto = x.columns.filter((c) => c.auto);
+        x.columns = [...cols, ...auto];
+        const g = cols.filter((c) => groups.has(c.key)).map((c) => c.key);
+        x.groups = g.length ? (opens.value === 'alpha' ? ['', ...g] : [...g, '']) : [];
+      };
     }
-    return panel;
+    const err = el('div', { class: 'err' });
+    form.append(
+      err,
+      el(
+        'div',
+        { class: 'actions' },
+        el('button', { type: 'button', class: 'btn danger', onclick: async () => {
+          dlg.close();
+          if (cfg.sheet) {
+            const ok = await confirmDlg(t('Delete "{name}"?', { name: sec.name }), t('This deletes the page here on the site. The Google Sheet is not affected: the tab and its rows stay as they are.'), t('Delete'), true);
+            if (!ok) return;
+            await api('sections/' + sec.id, { method: 'DELETE' });
+            await reload();
+            navigate('/', { replace: true });
+          } else deleteTableItem(sec, '', t('The calendar and all its {n} events are deleted for good. Type the name of the calendar to confirm.')).run();
+        } }, cfg.calendar ? t('Delete the calendar') : t('Delete page')),
+        el('span', { style: { flex: 1 } }),
+        el('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, t('Cancel')),
+        el('button', { type: 'submit', class: 'btn primary' }, t('Save'))
+      )
+    );
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      try {
+        cfg.add_label = button.value.trim();
+        if (form._collect) form._collect(cfg);
+        await api('sections/' + sec.id, { method: 'PATCH', body: { name: name.value.trim() || sec.name, config: cfg } });
+        tableState[sec.id] = { ...(tableState[sec.id] || {}), group: 0 };
+        dlg.close();
+        await reload();
+        const fresh = sections().find((x) => x.id === sec.id);
+        navigate(fresh ? secUrl(fresh) : '/', { replace: true });
+      } catch (ex) {
+        err.textContent = ex.message;
+      }
+    });
+    dlg.append(el('div', { class: 'dlg-body' }, form));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
   }
 
   const COLUMN_TYPES = () => [
     { value: 'text', label: t('Short text') },
-    { value: 'long', label: t('Long text (rich)') },
+    { value: 'long', label: t('Long text') },
     { value: 'url', label: t('Web address') },
     { value: 'email', label: t('Email') },
-    { value: 'tags', label: t('Tags (shared, comma-separated)') },
+    { value: 'tags', label: t('Tags (comma-separated)') },
     { value: 'link', label: t('Link to another table') },
     { value: 'date', label: t('Date') },
     { value: 'image', label: t('Image') },
