@@ -620,7 +620,7 @@
           { class: 'admin-foot' },
           el('span', { class: 'badge' }, t('Admin')),
           el('button', { type: 'button', onclick: manageAdmins }, t('Admins')),
-          el('button', { type: 'button', onclick: () => navigate('/lists') }, t('Shared lists')),
+          S.site.settings.google_sheet ? null : el('button', { type: 'button', onclick: () => navigate('/lists') }, t('Shared lists')),
           el('button', { type: 'button', onclick: showTrash }, t('Recently deleted')),
           el('button', { type: 'button', onclick: myAccount }, t('My account')),
           el('button', { type: 'button', onclick: siteSettings }, t('Settings')),
@@ -937,7 +937,7 @@
     });
   }
 
-  function dialog({ title, text, input, select, confirm = t('OK'), danger = false }) {
+  function dialog({ title, text, link, input, select, confirm = t('OK'), danger = false }) {
     return new Promise((resolve) => {
       const inp = input ? el('input', { value: input.value || '', placeholder: input.placeholder || '', type: input.type || 'text' }) : null;
       const sel = select ? el('select', {}, select.options.map((o) => el('option', { value: o.value, selected: o.value === select.value }, o.label))) : null;
@@ -947,6 +947,7 @@
         { method: 'dialog' },
         el('h3', {}, title),
         text ? el('p', {}, text) : null,
+        link ? el('p', {}, el('a', { href: link.href, target: '_blank', rel: 'noopener' }, link.text + ' ↗')) : null,
         inp,
         sel,
         el(
@@ -1182,6 +1183,7 @@
     const tagline = el('input', { value: s.tagline || '' });
     const footer = el('input', { value: s.footer || '' });
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
+    const gsheet = el('input', { value: s.google_sheet || '', placeholder: 'https://docs.google.com/spreadsheets/d/…', autocomplete: 'off' });
     const tsKey = el('input', { value: s.turnstile_site_key || '', placeholder: '0x4AAAA…', autocomplete: 'off' });
     const tsSecret = el('input', { type: 'password', placeholder: s.turnstile_secret_set ? t('•••••••• (saved, leave empty to keep)') : '0x4AAAA…', autocomplete: 'new-password' });
     const lim = s.limits || {};
@@ -1205,6 +1207,7 @@
       smtp_port: port.value,
       smtp_user: user.value,
       ...(pass.value ? { smtp_pass: pass.value } : {}),
+      google_sheet: gsheet.value,
       turnstile_site_key: tsKey.value,
       ...(tsSecret.value ? { turnstile_secret: tsSecret.value } : {}),
     });
@@ -1253,6 +1256,7 @@
       field(t('Language'), lang, t('The language of menus and buttons. Your own texts are not translated.')),
       field(t('Tagline'), tagline, t('A short line under the site name. Optional.')),
       field(t('Footer'), footer, t('Shown at the bottom of every page, e.g. a contact address. Optional.')),
+      field(t('Google Sheet'), gsheet, t('The open Google Sheet that holds the tables, one tab per table. Share it as "Anyone with the link can edit" so people can add themselves.')),
       field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
       el('h4', { class: 'settings-sub' }, t('Limits')),
       el('p', { class: 'settings-intro' }, t('Protect the site from floods of rows. When a limit is reached, visitors are told to try later; admins are never limited. The site runs on Cloudflare’s free plan, which stops rather than charges when its own limits are reached.')),
@@ -2251,15 +2255,19 @@
     const cfg = sec.config;
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
     const tools = el('div', { class: 'page-tools' });
-    tools.append(
-      sheet
-        ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
-        : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + (cfg.calendar ? '/new' : '?sheet') }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
-    );
+    if (cfg.sheet) {
+      // Tables from the Google Sheet: people add and edit rows in the sheet's tab.
+      if (sec.sheet_url) tools.append(el('a', { class: 'btn primary', href: sec.sheet_url, target: '_blank', rel: 'noopener', title: t('Opens the Google Sheet') }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
+    } else if (!cfg.calendar || cfg.public_add || admin)
+      tools.append(
+        sheet
+          ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
+          : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + (cfg.calendar ? '/new' : '?sheet') }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
+      );
     if (admin && !sheet)
       tools.append(
         iconBtn('edit', t('Change the button text'), async () => {
-          const v = await dialog({ title: t('Button text'), text: t('The button opens the sheet, where people add and edit rows. The empty row at the bottom of the sheet uses the same text.'), input: { value: addLabel(sec) }, confirm: t('Save') });
+          const v = await dialog({ title: t('Button text'), text: cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : t('The button opens the sheet, where people add and edit rows. The empty row at the bottom of the sheet uses the same text.'), input: { value: addLabel(sec) }, confirm: t('Save') });
           if (v != null) await saveConfig(sec, (x) => (x.add_label = v.trim()));
         })
       );
@@ -2272,7 +2280,7 @@
   const addLabel = (sec) => (sec.config.add_label || '').replace(/[.…]+$/, '') || (sec.config.public_add || S.site.admin ? t('Add to {table}', { table: sec.name }) : t('Open as sheet'));
 
   function renderTable(inner, sec) {
-    if (isSheet()) return renderSheet(inner, sec);
+    if (isSheet() && !sec.config.sheet) return renderSheet(inner, sec);
     if (sec.config.calendar) return renderCalendar(inner, sec);
     const cfg = sec.config;
     const admin = S.site.admin;
@@ -2285,6 +2293,8 @@
     let shownCols = visibleCols(sec).filter((c) => !hidden.has(c.key) && !c.auto);
     if (!shownCols.length && cols(sec).length) shownCols = [colOf(sec, cfg.title) || cols(sec)[0]];
     tableHead(inner, sec, false);
+    if (sec.sheet_error)
+      inner.append(el('p', { class: 'notice' }, admin ? [t('The Google Sheet tab could not be read: {error}', { error: sec.sheet_error }), ' ', el('a', { href: '#', onclick: (ev) => { ev.preventDefault(); linkTab(sec); } }, t('Link the tab again…'))] : t('This list could not be loaded right now. Please try again in a minute.')));
 
     const pending = all.filter((e) => e.pending);
     if (admin && pending.length) {
@@ -2616,6 +2626,15 @@
       if (past.length) box.append(el('details', { class: 'cal-past' }, el('summary', {}, t('Past events ({n})', { n: past.length })), el('ul', { class: 'events' }, past.map(card))));
       return box;
     };
+    const fromPublic = all.filter((e) => e.row.data.source === 'network');
+    if (!cfg.public_add && !fromPublic.length) {
+      // Admins only: one list, no sub-headings.
+      const b = block('', all);
+      b.querySelector('h2').remove();
+      inner.append(b);
+      if (sec.last_edit) inner.append(lastEdited(sec.last_edit.name, sec.last_edit.at));
+      return;
+    }
     inner.append(
       block(cfg.admin_label || t('Events'), all.filter((e) => e.row.data.source !== 'network')),
       block(cfg.network_label || t('Related events'), all.filter((e) => e.row.data.source === 'network'), cfg.public_add ? [t('Added by the public.'), ' ', el('a', { href: secUrl(sec) + '/new' }, t('Add an event'))] : null)
@@ -2663,7 +2682,31 @@
       ...(inGroups && (cfg.groups || [])[0] !== c.key ? [{ text: t('Make it the first group button'), run: () => saveConfig(sec, (x) => (x.groups = [c.key, ...x.groups.filter((k) => k !== c.key)])) }] : []),
       ...(c.key !== cfg.title ? [{ text: t('Use as the name of each row'), run: () => saveConfig(sec, (x) => (x.title = c.key)) }] : []),
       '-',
-      { text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') },
+      ...(cfg.sheet
+        ? [
+            {
+              text: t('Name on the site…'),
+              run: async () => {
+                const v = await dialog({ title: t('Name on the site'), text: t('The column keeps its name in the Google Sheet ("{name}"). This is the name visitors see here.', { name: c.column || c.label }), input: { value: c.label }, confirm: t('Save') });
+                if (v) await saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).label = v));
+              },
+            },
+            { label: t('Type') },
+            ...COLUMN_TYPES().filter((o) => o.value !== 'image').map((o) => ({
+              text: o.label,
+              check: c.type === o.value,
+              run: async () => {
+                if (o.value !== 'link') return saveConfig(sec, (x) => (x.columns.find((y) => y.key === c.key).type = o.value));
+                const others = tables().filter((x) => x.id !== sec.id);
+                if (!others.length) return toast(t('There is no other table to link to yet.'), true);
+                const v = await dialog({ title: t('Link to which table?'), select: { options: others.map((x) => ({ value: String(x.id), label: x.name })), value: String(c.link_to || others[0].id) }, confirm: t('Save') });
+                if (v) await saveConfig(sec, (x) => { const col = x.columns.find((y) => y.key === c.key); col.type = 'link'; col.link_to = parseInt(v, 10); });
+              },
+            })),
+            '-',
+            { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
+          ]
+        : [{ text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') }]),
     ]);
   }
 
@@ -3105,7 +3148,9 @@
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, e.title));
     const tools = el('div', { class: 'page-tools' });
     // Rows are edited in the table itself (same columns, shared lists and names as everywhere else).
-    if (cfg.calendar) {
+    if (cfg.sheet) {
+      if (sec.sheet_url) tools.append(el('a', { class: 'btn', href: sec.sheet_url, target: '_blank', rel: 'noopener' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in Google Sheets')));
+    } else if (cfg.calendar) {
       if (admin || (cfg.public_edit && e.row.data.source === 'network')) tools.append(el('a', { class: 'btn', href: e.url + '?edit' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')));
     } else if (admin || (cfg.public_edit && !e.pending)) tools.append(el('a', { class: 'btn', href: secUrl(sec) + '?sheet=1&row=' + e.row.id }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in the table')));
     if (admin) {
@@ -3231,27 +3276,83 @@
   }
 
   // ---------- sections: new, table menu, table settings
+  // Link a table to a tab of the site's Google Sheet (the tab's address holds its id after #gid=).
+  async function linkTab(sec) {
+    const v = await dialog({ title: t('Linked tab'), text: t('Open the tab in Google Sheets and paste its address here (it ends with #gid= and a number).'), input: { value: sec.sheet_url || '', placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' }, confirm: t('Save') });
+    if (!v) return;
+    const m = /[#&?]gid=(\d+)/.exec(v);
+    if (!m) return toast(t('Paste the link to the tab: open the tab in Google Sheets and copy the address from the browser.'), true);
+    await saveConfig(sec, (x) => (x.sheet = { gid: m[1] }));
+  }
+
   async function newSectionFlow() {
     const kind = await dialog({
       title: t('New section'),
-      text: t('A text section holds pages that admins write. A table is a list everyone can see and add to, like members or a library, with a sheet for editing. A calendar lists upcoming and past events: admins add events, and the public can add related events.'),
-      select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table') }, { value: 'calendar', label: t('Calendar') }], value: 'pages' },
+      text: t('A text section holds pages that admins write. A table shows one tab of the site’s Google Sheet, like People or Library: anyone adds rows in the sheet, and the site shows them in its own design. A calendar lists upcoming and past events that admins add.'),
+      select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table (a tab in the Google Sheet)') }, { value: 'calendar', label: t('Calendar') }], value: 'pages' },
       confirm: t('Next'),
     });
     if (!kind) return;
-    const name = await dialog({ title: kind === 'table' ? t('Name of the table') : kind === 'calendar' ? t('Name of the calendar') : t('Section name'), input: { placeholder: kind === 'table' ? t('e.g. Members') : kind === 'calendar' ? t('e.g. Events') : '' }, confirm: t('Create') });
+    const name = await dialog({ title: kind === 'table' ? t('Name of the table') : kind === 'calendar' ? t('Name of the calendar') : t('Section name'), input: { placeholder: kind === 'table' ? t('e.g. Members') : kind === 'calendar' ? t('e.g. Events') : '' }, confirm: kind === 'table' ? t('Next') : t('Create') });
     if (!name) return;
-    const r = await api('sections', { method: 'POST', body: { name, kind } });
+    let tab_url = null;
+    if (kind === 'table') {
+      const sheet = S.site.settings.google_sheet;
+      tab_url = await dialog({
+        title: t('Link a tab of the Google Sheet'),
+        text: sheet
+          ? t('Every table is a tab in the site’s Google Sheet, where people add and edit rows. In the sheet, add a new tab, write the column names in its first row, then copy the tab’s address from the browser (it ends with #gid= and a number) and paste it here.')
+          : t('Every table is a tab in a Google Sheet shared as "Anyone with the link can view" (or edit, if anyone may add rows). Create the tab, write the column names in its first row, then copy the tab’s address from the browser and paste it here.'),
+        link: sheet ? { href: sheet, text: t('Open the Google Sheet') } : null,
+        input: { placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' },
+        confirm: t('Create'),
+      });
+      if (!tab_url) return;
+    }
+    let r;
+    try {
+      r = await api('sections', { method: 'POST', body: { name, kind, tab_url } });
+    } catch (ex) {
+      return toast(ex.message, true);
+    }
     S.openSections.add(r.id);
     saveOpen();
     await reload();
-    if (kind === 'table') navigate('/' + r.slug + '?sheet');
+    if (kind === 'table') navigate('/' + r.slug);
     else if (kind === 'calendar') navigate('/' + r.slug);
     else render();
   }
 
   function tableMenu(anchor, sec) {
     const all = sections();
+    if (sec.config.sheet)
+      return showMenu(anchor, [
+        { text: t('Open in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
+        { text: t('Linked tab…'), run: () => linkTab(sec) },
+        { text: t('Show as a plain list'), check: sec.config.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
+        {
+          text: t('Search box text…'),
+          run: async () => {
+            const v = await dialog({ title: t('Search box text'), input: { value: sec.config.search_placeholder || t('Search…') }, confirm: t('Save') });
+            if (v) await saveConfig(sec, (x) => (x.search_placeholder = v));
+          },
+        },
+        '-',
+        { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
+        { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
+        '-',
+        {
+          text: t('Remove from the site'),
+          danger: true,
+          run: async () => {
+            const ok = await confirmDlg(t('Remove "{name}" from the site?', { name: sec.name }), t('The tab and its rows stay in the Google Sheet. You can link the tab again later with New section → Table.'), t('Remove'), true);
+            if (!ok) return;
+            await api('sections/' + sec.id, { method: 'DELETE' });
+            await reload();
+            navigate('/', { replace: true });
+          },
+        },
+      ]);
     showMenu(anchor, [
       { text: t('Table settings…'), run: () => tableSettings(sec) },
       ...(sec.config.calendar

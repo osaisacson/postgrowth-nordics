@@ -1,3 +1,4 @@
+import { sheetIdFrom, gidFrom, fetchTab, mergeColumns } from '../../lib/sheets.js';
 // The site's API: login, pages, sections, built-in tables, files, admins and settings.
 // Public visitors may only read, log in, and (where a table allows it) add or edit table rows,
 // within the limits in lib/limits.js.
@@ -348,13 +349,18 @@ async function adminRoutes({ env, url, parts, method, me, db, body, settings, t 
         });
         return sent ? json({ ok: true, to }) : json({ error: t('No email is configured.') }, 400);
       } catch (err) {
-        return json({ error: err.message }, 400);
+        return json({ error: t(err.message) }, 400);
       }
     }
     if (method === 'PATCH') {
       const sets = [];
       if (typeof body.site_title === 'string' && body.site_title.trim()) sets.push(['site_title', body.site_title.trim().slice(0, 120)]);
       if (body.language === 'en' || body.language === 'sv') sets.push(['language', body.language]);
+      if (typeof body.google_sheet === 'string') {
+        const id = sheetIdFrom(body.google_sheet);
+        if (body.google_sheet.trim() && !id) return json({ error: t('That does not look like a Google Sheet link.') }, 400);
+        sets.push(['google_sheet', id ? `https://docs.google.com/spreadsheets/d/${id}/edit` : '']);
+      }
       for (const k of ['email_from', 'smtp_host', 'smtp_port', 'smtp_user', 'tagline', 'footer', 'visitor_password', 'turnstile_site_key'])
         if (typeof body[k] === 'string') sets.push([k, body[k].trim().slice(0, 2000)]);
       // Password: only overwrite when a non-empty value is sent; clear_pass removes it.
@@ -496,8 +502,8 @@ const CALENDAR_TABLE = (t) => ({
     { key: 'link', label: t('Link'), type: 'url' },
   ],
   title: 'title',
-  public_add: true,
-  public_edit: true,
+  public_add: false,
+  public_edit: false,
   approval: false,
   groups: [],
   add_label: t('Add an event'),
@@ -505,7 +511,7 @@ const CALENDAR_TABLE = (t) => ({
   network_label: t('Related events'),
 });
 
-async function contentRoutes({ parts, method, me, db, body, settings, t }) {
+async function contentRoutes({ env, parts, method, me, db, body, settings, t }) {
   if (parts[0] === 'sections') {
     if (parts[1] === 'reorder' && method === 'POST') {
       await db.batch((body.ids || []).map((id, i) => db.prepare('UPDATE sections SET sort = ? WHERE id = ?').bind(i, id)));
@@ -516,8 +522,27 @@ async function contentRoutes({ parts, method, me, db, body, settings, t }) {
       if (!name) return json({ error: t('Name is missing') }, 400);
       const calendar = body.kind === 'calendar';
       const kind = body.kind === 'table' || calendar ? 'table' : 'pages';
+      let config = {};
+      if (calendar) config = cleanConfig(CALENDAR_TABLE(t));
+      else if (kind === 'table') {
+        // A table is a tab of the site's Google Sheet: check that it can be read and take its columns.
+        const gid = gidFrom(body.tab_url);
+        const linked = sheetIdFrom(body.tab_url);
+        const sheetId = sheetIdFrom(settings.google_sheet) || linked;
+        if (!gid || !sheetId) return json({ error: t('Paste the link to the tab: open the tab in Google Sheets and copy the address from the browser.') }, 400);
+        if (linked && sheetIdFrom(settings.google_sheet) && linked !== sheetIdFrom(settings.google_sheet)) return json({ error: t('That tab is in another Google Sheet than the one linked in Settings.') }, 400);
+        let tab;
+        try {
+          tab = await fetchTab(env, sheetId, gid);
+        } catch (err) {
+          return json({ error: t(err.message) }, 400);
+        }
+        if (!tab.headers.filter(Boolean).length) return json({ error: t('The tab is empty. Write the column names in its first row.') }, 400);
+        const columns = mergeColumns({ columns: [] }, tab.headers).map(({ _i, ...c }) => c);
+        if (!settings.google_sheet) await putSettings(db, [['google_sheet', `https://docs.google.com/spreadsheets/d/${sheetId}/edit`]]);
+        config = cleanConfig({ columns, title: columns[0] && columns[0].key, sheet: { gid }, public_add: true, public_edit: true, add_label: t('Add to {table}', { table: name }), groups: [] });
+      }
       const slug = await uniqueSlug(db, name);
-      const config = kind === 'table' ? cleanConfig({ ...(calendar ? CALENDAR_TABLE(t) : DEFAULT_TABLE(t)), ...(body.config || {}) }) : {};
       const max = await db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM sections').first();
       const r = await db.prepare('INSERT INTO sections (name, sort, kind, slug, config) VALUES (?, ?, ?, ?, ?)').bind(name, max.m + 1, kind, slug, JSON.stringify(config)).run();
       return json({ id: r.meta.last_row_id, slug });
@@ -745,12 +770,13 @@ function cleanConfig(c) {
       ...(col.display === 'text' || col.display === 'badges' ? { display: col.display } : {}),
       ...(col.type === 'tags' && col.map_label ? { map_label: String(col.map_label).slice(0, 40) } : {}),
       ...(col.type === 'date' && col.time ? { time: true } : {}),
+      ...(c.sheet && col.column ? { column: String(col.column).slice(0, 120) } : {}),
       ...(parseInt(col.width, 10) > 0 ? { width: Math.max(60, Math.min(800, parseInt(col.width, 10))) } : {}),
       ...(key === EDITED_BY ? { auto: true, type: 'text', required: false } : {}),
     };
   });
   // Every table has a read-only "Edited by" column, filled in by the site with the name of whoever saved the row last.
-  if (!columns.some((x) => x.key === EDITED_BY)) columns.push({ key: EDITED_BY, label: 'Edited by', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
+  if (!c.sheet && !columns.some((x) => x.key === EDITED_BY)) columns.push({ key: EDITED_BY, label: 'Edited by', type: 'text', list: false, required: false, hidden: false, link_to: null, hint: '', auto: true });
   const keys = columns.map((x) => x.key);
   // Columns hidden in the list view, per group button ('' = alphabetical). The sheet always shows all.
   const views = {};
@@ -769,6 +795,7 @@ function cleanConfig(c) {
     search_placeholder: String(c.search_placeholder || '').slice(0, 80),
     layout: c.layout === 'list' ? 'list' : 'table',
     views,
+    ...(c.sheet && gidFrom('#gid=' + (c.sheet.gid || '')) ? { sheet: { gid: String(c.sheet.gid) } } : {}),
     ...(c.calendar ? { calendar: true, admin_label: String(c.admin_label || 'Events').slice(0, 60), network_label: String(c.network_label || 'Related events').slice(0, 60) } : {}),
   };
 }
@@ -904,6 +931,7 @@ async function publicRowWrite({ request, env, url, parts, method, db, settings, 
   if (method === 'POST' && !parts[1]) {
     sec = await loadTable(db, parseInt(body.section_id, 10));
     if (!sec) return json({ error: t('The table does not exist.') }, 404);
+    if (sec.config.sheet) return json({ error: t('This table is edited in its Google Sheet.') }, 403);
     if (!sec.config.public_add) return json({ error: t('Adding rows is turned off for this table.') }, 403);
   } else if (method === 'DELETE' && parts[1]) {
     row = await db.prepare("SELECT * FROM table_rows WHERE id = ? AND status = 'live'").bind(parseInt(parts[1], 10)).first();
@@ -966,6 +994,7 @@ async function tableRoutes({ url, parts, method, me, db, body, settings, t }) {
     if (!parts[1] && method === 'POST') {
       const sec = await loadTable(db, parseInt(body.section_id, 10));
       if (!sec) return json({ error: t('The table does not exist.') }, 404);
+      if (sec.config.sheet) return json({ error: t('This table is edited in its Google Sheet.') }, 403);
       const clean = cleanRow(sec.config, body.data, limits, t);
       if (clean.error) return json({ error: clean.error }, 400);
       clean.data[EDITED_BY] = await adminName(db, me);
