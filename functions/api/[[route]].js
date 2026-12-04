@@ -546,6 +546,7 @@ function cleanConfig(c) {
       link_to: col.type === 'link' ? parseInt(col.link_to, 10) || null : null,
       hint: String(col.hint || '').slice(0, 200),
       ...(col.display === 'text' || col.display === 'badges' ? { display: col.display } : {}),
+      ...(col.page_hidden ? { page_hidden: true } : {}),
       ...(col.type === 'tags' && col.map_label ? { map_label: String(col.map_label).slice(0, 40) } : {}),
       ...(col.type === 'date' && col.time ? { time: true } : {}),
       ...(c.sheet && col.column ? { column: String(col.column).slice(0, 120) } : {}),

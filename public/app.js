@@ -55,6 +55,8 @@
     quote: '<path d="M3 21c3 0 7-1 7-8V5H3v7h4c0 3-1 5-4 5"/><path d="M14 21c3 0 7-1 7-8V5h-7v7h4c0 3-1 5-4 5"/>',
     list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
     hr: '<path d="M3 12h18"/>',
+    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.7 9.7 0 0 0 4.4-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   };
   function iconBtn(icon, title, onclick, cls = '') {
     return el('button', { class: 'icon-btn ' + cls, type: 'button', title, 'aria-label': title, onclick }, svg(ICON[icon]));
@@ -2149,21 +2151,37 @@
     head.append(tools);
     inner.append(head);
 
+    // Admins choose which fields show on these pages, with the eye next to each field. Hidden
+    // fields stay visible (faded) to admins only, so they can be shown again.
+    const eye = (c) =>
+      admin
+        ? iconBtn(c.page_hidden ? 'eyeOff' : 'eye', c.page_hidden ? t('Show "{name}" on these pages', { name: c.label }) : t('Hide "{name}" on these pages', { name: c.label }), () =>
+            saveConfig(sec, (x) => {
+              const col = x.columns.find((y) => y.key === c.key);
+              col.page_hidden = !c.page_hidden;
+            }), 'pen field-eye')
+        : null;
     const props = el('dl', { class: 'props' });
     const longs = [];
+    const hiddenHere = [];
     for (const c of visibleCols(sec)) {
       if (c.key === cfg.title || c.auto) continue;
+      if (c.page_hidden && !admin) continue;
+      const off = c.page_hidden ? ' page-hidden' : '';
       if (c.type === 'image') {
         const src = imageSrc(e.row.data[c.key] || '');
-        if (src) inner.append(el('img', { class: 'entry-img', src, alt: '' }));
+        if (src) inner.append(el('div', { class: 'entry-img-wrap' + off }, el('img', { class: 'entry-img', src, alt: '' }), eye(c)));
+        else if (admin) hiddenHere.push(c);
         continue;
       }
       if (c.type === 'long') {
         if (e.row.data[c.key]) longs.push(c);
+        else if (admin) hiddenHere.push(c);
         continue;
       }
       const v = valueNode(e, c);
-      if (v) props.append(el('dt', {}, c.label + (c.hidden ? ' (' + t('admins only') + ')' : '')), el('dd', {}, v));
+      if (v) props.append(el('dt', { class: off.trim() }, c.label + (c.hidden ? ' (' + t('admins only') + ')' : '')), el('dd', { class: off.trim() }, v, eye(c)));
+      else if (admin) hiddenHere.push(c);
     }
     // Backlinks: rows in other tables that link here, and pages that [[link]] here.
     const I = idx();
@@ -2182,9 +2200,14 @@
     if (pagesHere.length) props.append(el('dt', {}, t('Mentioned in')), el('dd', {}, pagesHere.map((p, i) => [i ? ', ' : '', el('a', { href: pageUrl(p) }, p.title)])));
     if (props.children.length) inner.append(props);
     for (const c of longs) {
-      if (longs.length > 1) inner.append(el('h3', { class: 'long-label' }, c.label));
-      inner.append(valueNode(e, c));
+      const box = el('div', { class: c.page_hidden ? 'page-hidden' : '' });
+      if (longs.length > 1 || admin) box.append(el('h3', { class: 'long-label' }, c.label, eye(c)));
+      box.append(valueNode(e, c));
+      inner.append(box);
     }
+    // Admins: fields that are empty for this row, so their setting can still be changed.
+    if (admin && hiddenHere.length)
+      inner.append(el('p', { class: 'hidden-cols entry-empty' }, el('span', { class: 'muted' }, t('Empty here:')), hiddenHere.map((c) => el('span', { class: 'chip-btn' + (c.page_hidden ? ' page-hidden' : '') }, c.label, eye(c)))));
     if (e.row.updated_at) inner.append(lastEdited(e.row.data.edited_by, e.row.updated_at));
     if (graphData(e.id, 'local').nodes.length > 1) right.append(renderGraphCard(e.id));
   }
