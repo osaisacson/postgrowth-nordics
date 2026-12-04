@@ -2354,7 +2354,7 @@
           ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
           : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + (cfg.calendar ? '/new' : '?sheet') }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
       );
-    if (admin && !sheet && (cfg.sheet || cfg.calendar))
+    if (admin && !sheet && cfg.calendar)
       tools.append(
         iconBtn('edit', t('Change the button text'), async () => {
           const v = await dialog({ title: t('Button text'), text: cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : '', input: { value: addLabel(sec) }, confirm: t('Save') });
@@ -3410,10 +3410,12 @@
   // ---------- sections: new, table menu, table settings
   // Link a table to a tab of the site's Google Sheet (the tab's address holds its id after #gid=).
   async function linkTab(sec) {
-    const v = await dialog({ title: t('Linked tab'), text: t('Open the tab in Google Sheets and paste its address here (it ends with #gid= and a number).'), input: { value: sec.sheet_url || '', placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' }, confirm: t('Save') });
+    const v = await dialog({ title: t('Link a Google Sheet tab'), text: t('Open the tab in Google Sheets and paste its address here (it ends with #gid= and a number).'), input: { value: sec.sheet_url || '', placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' }, confirm: t('Save') });
     if (!v) return;
     const m = /[#&?]gid=(\d+)/.exec(v);
     if (!m) return toast(t('Paste the link to the tab: open the tab in Google Sheets and copy the address from the browser.'), true);
+    // The first tab linked also sets the site's Google Sheet.
+    if (!S.site.settings.google_sheet) await api('settings', { method: 'PATCH', body: { google_sheet: v } });
     await saveConfig(sec, (x) => (x.sheet = { gid: m[1] }));
   }
 
@@ -3484,15 +3486,22 @@
     const all = sections();
     if (sec.config.sheet)
       return showMenu(anchor, [
-        { text: t('Open in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
-        { text: t('Linked tab…'), run: () => linkTab(sec) },
-        '-',
+        sec.sheet_url && !sec.sheet_error
+          ? { text: t('Go to the linked Google Sheet'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') }
+          : { text: t('Link a Google Sheet tab…'), run: () => linkTab(sec) },
+        {
+          text: t('Edit button text…'),
+          run: async () => {
+            const v = await dialog({ title: t('Button text'), text: t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.'), input: { value: addLabel(sec) }, confirm: t('Save') });
+            if (v != null) await saveConfig(sec, (x) => (x.add_label = v.trim()));
+          },
+        },
         '-',
         {
-          text: t('Remove from the site'),
+          text: t('Delete page'),
           danger: true,
           run: async () => {
-            const ok = await confirmDlg(t('Remove "{name}" from the site?', { name: sec.name }), t('The tab and its rows stay in the Google Sheet. You can link the tab again later with New section → Table.'), t('Remove'), true);
+            const ok = await confirmDlg(t('Delete "{name}"?', { name: sec.name }), t('This deletes the page here on the site. The Google Sheet is not affected: the tab and its rows stay as they are.'), t('Delete'), true);
             if (!ok) return;
             await api('sections/' + sec.id, { method: 'DELETE' });
             await reload();
