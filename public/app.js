@@ -59,6 +59,57 @@
   function iconBtn(icon, title, onclick, cls = '') {
     return el('button', { class: 'icon-btn ' + cls, type: 'button', title, 'aria-label': title, onclick }, svg(ICON[icon]));
   }
+  // Admins edit a text where it is shown: click it, type, and press Enter (Escape cancels).
+  function editable(node, value, save, { placeholder = '' } = {}) {
+    if (!S.site.admin) return node;
+    node.classList.add('editable');
+    node.title = t('Click to edit');
+    if (!value && placeholder) (node.textContent = placeholder), node.classList.add('editable-empty');
+    node.addEventListener('click', (e) => {
+      if (node.isContentEditable) return;
+      e.preventDefault();
+      e.stopPropagation();
+      node.classList.remove('editable-empty');
+      node.textContent = value;
+      node.contentEditable = 'plaintext-only';
+      node.focus();
+      document.getSelection().selectAllChildren(node);
+      const done = async (keep) => {
+        node.contentEditable = 'false';
+        node.removeEventListener('blur', onBlur);
+        const v = node.textContent.trim();
+        if (!keep || v === value) {
+          node.textContent = value || placeholder;
+          if (!value && placeholder) node.classList.add('editable-empty');
+          return;
+        }
+        try {
+          await save(v);
+        } catch (ex) {
+          node.textContent = value;
+          toast(ex.message, true);
+        }
+      };
+      const onBlur = () => done(true);
+      node.addEventListener('blur', onBlur);
+      node.onkeydown = (k) => {
+        if (k.key === 'Enter') k.preventDefault(), node.blur();
+        if (k.key === 'Escape') node.removeEventListener('blur', onBlur), done(false), node.blur();
+      };
+    });
+    return node;
+  }
+  const saveSetting = async (key, v) => {
+    await api('settings', { method: 'PATCH', body: { [key]: v } });
+    await reload();
+    render();
+  };
+  const renameSection = async (sec, name) => {
+    const r = await api('sections/' + sec.id, { method: 'PATCH', body: { name } });
+    await reload();
+    if (currentRoute().table) history.replaceState(null, '', '/' + r.slug);
+    render();
+  };
   function loadOpen() {
     try { return new Set(JSON.parse(localStorage.getItem('site-open') || '[]')); } catch { return new Set(); }
   }
@@ -514,35 +565,119 @@
     } else {
       renderPage(inner, right, page);
     }
-    if (S.site.settings && S.site.settings.footer) inner.append(el('footer', { class: 'site-footer' }, S.site.settings.footer));
+    const footer = (S.site.settings && S.site.settings.footer) || '';
+    if (footer || S.site.admin) inner.append(editable(el('footer', { class: 'site-footer' }, footer), footer, (v) => saveSetting('footer', v), { placeholder: t('Add a footer, e.g. a contact address') }));
     app.replaceChildren(topbar, scrim, layout);
   }
 
   // ---------- left nav
   function renderLeft(page, route = currentRoute()) {
     const left = el('aside', { class: 'left' });
-    left.append(el('a', { class: 'site-title', href: '/' }, S.site.title));
-    if (S.site.settings && S.site.settings.tagline) left.append(el('div', { class: 'tagline' }, S.site.settings.tagline));
+    const siteTitle = el('a', { class: 'site-title', href: '/' }, S.site.title);
+    left.append(S.site.admin ? el('div', { class: 'site-title-row' }, siteTitle, iconBtn('edit', t('Change the site name'), async () => {
+      const v = await dialog({ title: t('Site name'), text: t('Shown at the top of the menu and in the browser tab.'), input: { value: S.site.title }, confirm: t('Save') });
+      if (v) await saveSetting('site_title', v);
+    }, 'pen')) : siteTitle);
+    const tagline = (S.site.settings && S.site.settings.tagline) || '';
+    if (tagline || S.site.admin) left.append(editable(el('div', { class: 'tagline' }, tagline), tagline, (v) => saveSetting('tagline', v), { placeholder: t('Add a tagline') }));
     const nav = el('nav', { class: 'nav', 'aria-label': t('Sections') });
     const admin = S.site.admin;
     const h = home();
     if (h) nav.append(el('div', { class: 'nav-section' }, el('div', { class: 'nav-row' }, el('a', { class: 'nav-table' + (page && page.id === h.id ? ' active' : ''), href: '/' }, h.title))));
 
-    for (const sec of sections()) {
-      if (sec.kind === 'table') {
-        const active = (route.table && route.table.id === sec.id) || (route.entry && route.entry.sec.id === sec.id);
-        const pending = admin ? (idx().bySec.get(sec.id) || []).filter((e) => e.pending).length : 0;
-        const row = el(
-          'div',
-          { class: 'nav-row' },
-          el('a', { class: 'nav-table' + (active ? ' active' : ''), href: secUrl(sec) }, sec.name, pending ? el('span', { class: 'count', title: t('Waiting for approval') }, pending) : null)
-        );
-        if (admin) row.append(el('div', { class: 'row-actions' }, iconBtn('dots', t('More options'), (e) => tableMenu(e.currentTarget, sec))));
-        nav.append(el('div', { class: 'nav-section' }, row));
+    // The menu: sections (folders), pages, tables and calendars. Each level keeps one shared order,
+    // and admins drag items to reorder them or to move them into or out of a section.
+    const itemsIn = (parentId) =>
+      [
+        ...sections().filter((x) => (x.parent_id ?? null) === parentId).map((x) => ({ key: 's' + x.id, sort: x.sort, sec: x })),
+        ...pages().filter((p) => (p.section_id ?? null) === parentId && !p.is_home).map((p) => ({ key: 'p' + p.id, sort: p.sort, page: p })),
+      ].sort((x, y) => x.sort - y.sort || (x.sec ? 0 : 1) - (y.sec ? 0 : 1) || parseInt(x.key.slice(1), 10) - parseInt(y.key.slice(1), 10));
+    const isFolder = (it) => it.sec && it.sec.kind !== 'table';
+    const dragRow = (row, it, parentId) => {
+      if (!admin) return row;
+      row.draggable = true;
+      row.dataset.key = it.key;
+      row.addEventListener('dragstart', (e) => {
+        S.dragging = { key: it.key, folder: isFolder(it) };
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', it.key);
+        e.stopPropagation();
+      });
+      row.addEventListener('dragend', () => {
+        S.dragging = null;
+        document.querySelectorAll('.drop-before, .drop-after, .drop-into').forEach((x) => x.classList.remove('drop-before', 'drop-after', 'drop-into'));
+      });
+      const zone = (e) => {
+        const d = S.dragging;
+        if (!d || d.key === it.key) return null;
+        const r = row.getBoundingClientRect();
+        const y = (e.clientY - r.top) / r.height;
+        if (isFolder(it) && !d.folder && y > 0.25 && y < 0.75) return 'into';
+        if (d.folder && parentId !== null) return null; // sections stay at the top level
+        return y < 0.5 ? 'before' : 'after';
+      };
+      row.addEventListener('dragover', (e) => {
+        const z = zone(e);
+        if (!z) return;
+        e.preventDefault();
+        e.stopPropagation();
+        row.classList.remove('drop-before', 'drop-after', 'drop-into');
+        row.classList.add('drop-' + z);
+      });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-before', 'drop-after', 'drop-into'));
+      row.addEventListener('drop', async (e) => {
+        const z = zone(e);
+        row.classList.remove('drop-before', 'drop-after', 'drop-into');
+        if (!z) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const key = S.dragging.key;
+        S.dragging = null;
+        const into = z === 'into' ? it.sec.id : parentId;
+        const keys = itemsIn(into).map((x) => x.key).filter((k) => k !== key);
+        if (z === 'into') keys.push(key);
+        else keys.splice(keys.indexOf(it.key) + (z === 'after' ? 1 : 0), 0, key);
+        if (z === 'into') S.openSections.add(it.sec.id), saveOpen();
+        try {
+          await api('nav/order', { method: 'POST', body: { parent_id: into, items: keys } });
+        } catch (ex) {
+          toast(ex.message, true);
+        }
+        await reload();
+        render();
+      });
+      return row;
+    };
+    const addMenu = (anchor, parentId) =>
+      showMenu(anchor, [
+        ...(parentId === null ? [{ text: t('Section'), run: () => addItem('section', null) }] : []),
+        { text: t('Text'), run: () => addItem('text', parentId) },
+        { text: t('Table'), run: () => addItem('table', parentId) },
+        { text: t('Calendar'), run: () => addItem('calendar', parentId) },
+      ]);
+    const addRow = (parentId) =>
+      el('div', { class: 'nav-row nav-add' }, el('button', { type: 'button', class: 'nav-add-btn', title: parentId === null ? t('Add to the menu') : t('Add to this section'), 'aria-label': parentId === null ? t('Add to the menu') : t('Add to this section'), onclick: (e) => addMenu(e.currentTarget, parentId) }, svg(ICON.plus, 'width="14" height="14"')));
+    const leafRow = (it, parentId, nested) => {
+      const cls = nested ? 'nav-page' : 'nav-table';
+      if (it.page) {
+        const p = it.page;
+        return dragRow(el('div', { class: 'nav-row' }, el('a', { class: cls + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p) }, p.title)), it, parentId);
+      }
+      const sec = it.sec;
+      const active = (route.table && route.table.id === sec.id) || (route.entry && route.entry.sec.id === sec.id);
+      const pending = admin ? (idx().bySec.get(sec.id) || []).filter((e) => e.pending).length : 0;
+      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : ''), href: secUrl(sec) }, sec.name, pending ? el('span', { class: 'count', title: t('Waiting for approval') }, pending) : null));
+      if (admin) row.append(el('div', { class: 'row-actions' }, iconBtn('dots', t('More options'), (e) => tableMenu(e.currentTarget, sec))));
+      return dragRow(row, it, parentId);
+    };
+    for (const it of itemsIn(null)) {
+      if (!isFolder(it)) {
+        nav.append(el('div', { class: 'nav-section' }, leafRow(it, null, false)));
         continue;
       }
-      const secPages = pages().filter((p) => p.section_id === sec.id && !p.is_home);
-      const containsCurrent = page && page.section_id === sec.id;
+      const sec = it.sec;
+      const kids = itemsIn(sec.id);
+      const containsCurrent = (page && page.section_id === sec.id) || kids.some((k) => k.sec && ((route.table && route.table.id === k.sec.id) || (route.entry && route.entry.sec.id === k.sec.id)));
       const open = S.openSections.has(sec.id) || containsCurrent;
       const box = el('div', { class: 'nav-section' + (open ? ' open' : '') });
       const toggle = el(
@@ -563,57 +698,18 @@
         el('span', {}, sec.name)
       );
       const row = el('div', { class: 'nav-row' }, toggle);
-      if (admin) {
-        const acts = el(
-          'div',
-          { class: 'row-actions' },
-          iconBtn('plus', t('New page in {name}', { name: sec.name }), () => {
-            box.classList.add('open');
-            S.openSections.add(sec.id);
-            saveOpen();
-            inlineInput(list, t('Page name'), async (title) => {
-              const r = await api('pages', { method: 'POST', body: { title, section_id: sec.id } });
-              await reload();
-              S.editing = r.id;
-              history.pushState(null, '', '/' + r.slug);
-              render();
-            });
-          }),
-          iconBtn('dots', t('More options'), (e) => sectionMenu(e.currentTarget, sec, secPages))
-        );
-        row.append(acts);
-      }
+      if (admin) row.append(el('div', { class: 'row-actions' }, iconBtn('dots', t('More options'), (e) => sectionMenu(e.currentTarget, sec, pages().filter((p) => p.section_id === sec.id)))));
       const list = el('div', { class: 'nav-pages' });
-      for (const p of secPages) {
-        const link = el('a', { class: 'nav-page' + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p) }, p.title);
-        const prow = el('div', { class: 'nav-row' }, link);
-        list.append(prow);
-      }
-      if (!secPages.length && admin) list.append(el('div', { class: 'nav-empty' }, t('No pages yet')));
-      box.append(row, list);
+      for (const k of kids) list.append(leafRow(k, sec.id, true));
+      if (admin) list.append(addRow(sec.id));
+      box.append(dragRow(row, it, null), list);
       nav.append(box);
     }
-    // Top-level pages without a section (other than home)
-    for (const p of pages().filter((p) => p.section_id == null && !p.is_home)) {
-      const prow = el('div', { class: 'nav-row' }, el('a', { class: 'nav-page' + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p), style: { paddingLeft: '6px' } }, p.title));
-      nav.append(prow);
-    }
+    if (admin) nav.append(addRow(null));
     nav.append(el('div', { class: 'nav-section nav-extra' }, el('div', { class: 'nav-row' }, el('a', { class: 'nav-table' + (route.map ? ' active' : ''), href: '/map' }, t('Full map')))));
     left.append(nav);
 
     if (admin) {
-      const holder = el('div');
-      const add = el(
-        'button',
-        {
-          class: 'add-section',
-          type: 'button',
-          onclick: () => newSectionFlow(),
-        },
-        svg(ICON.plus, 'width="16" height="16"'),
-        t('New section')
-      );
-      left.append(holder, add);
       left.append(
         el(
           'div',
@@ -661,7 +757,12 @@
   // ---------- page view
   function renderPage(inner, right, page) {
     const { html, toc } = renderMarkdown(page.content);
-    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, page.title));
+    const head = el('div', { class: 'page-head' }, editable(el('h1', { class: 'page-title' }, page.title), page.title, async (title) => {
+      const r = await api('pages/' + page.id, { method: 'PATCH', body: { title } });
+      await reload();
+      if (!page.is_home) history.replaceState(null, '', '/' + r.slug);
+      render();
+    }));
     if (S.site.admin) {
       head.append(
         el(
@@ -892,6 +993,9 @@
   }
   function showMenu(anchor, items) {
     closeMenus();
+    // No separator at the ends or twice in a row.
+    items = items.filter((it, i, a) => it !== '-' || (i > 0 && i < a.length - 1 && a[i - 1] !== '-'));
+    while (items[items.length - 1] === '-') items.pop();
     const menu = el('div', { class: 'menu', role: 'menu' });
     for (const it of items) {
       if (it === '-') menu.append(el('div', { class: 'sep' }));
@@ -1043,8 +1147,6 @@
           render();
         },
       },
-      { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
-      { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
       '-',
       {
         text: t('Delete the section'),
@@ -1100,8 +1202,6 @@
     const siblings = pages().filter((x) => x.section_id === p.section_id && !x.is_home);
     showMenu(anchor, [
       { text: t('Rename…'), run: () => renamePage(p) },
-      { text: t('Move up'), run: () => move(siblings, p, -1, 'pages/reorder', { section_id: p.section_id }) },
-      { text: t('Move down'), run: () => move(siblings, p, 1, 'pages/reorder', { section_id: p.section_id }) },
       { text: t('Move to section…'), run: () => movePageToSection(p) },
       '-',
       { text: t('Delete the page'), danger: true, run: () => deletePage(p) },
@@ -1118,15 +1218,10 @@
       '-',
       { text: t('Table of contents'), check: p.options.toc !== false, run: () => setOpt('toc', p.options.toc === false) },
       { text: t('Show "Links here"'), check: !!p.options.backlinks, run: () => setOpt('backlinks', !p.options.backlinks) },
-      '-',
-      { text: t('Rename…'), run: () => renamePage(p) },
     ];
     if (!p.is_home) {
-      const siblings = pages().filter((x) => x.section_id === p.section_id && !x.is_home);
       items.push(
-        { text: t('Move up in the menu'), run: () => move(siblings, p, -1, 'pages/reorder', { section_id: p.section_id }) },
-        { text: t('Move down in the menu'), run: () => move(siblings, p, 1, 'pages/reorder', { section_id: p.section_id }) },
-        { text: t('Move to section…'), run: () => movePageToSection(p) },
+        '-',
         {
           text: t('Make home page'),
           run: async () => {
@@ -1146,16 +1241,15 @@
 
   async function createPageFlow(title) {
     if (!S.site.admin) return;
-    if (!pageSections().length) return toast(t('Create a section first'), true);
     const cur = currentRoute().page;
     const v = await dialog({
       title: t('Create the page "{name}"', { name: title }),
-      text: t('Choose which section the page goes in.'),
-      select: { options: pageSections().map((s) => ({ value: String(s.id), label: s.name })), value: String(cur?.section_id ?? pageSections()[0].id) },
+      text: t('Choose where in the menu the page goes.'),
+      select: { options: [{ value: 'top', label: t('Top of the menu') }, ...pageSections().map((s) => ({ value: String(s.id), label: s.name }))], value: cur?.section_id ? String(cur.section_id) : 'top' },
       confirm: t('Create'),
     });
     if (!v) return;
-    const r = await api('pages', { method: 'POST', body: { title, section_id: parseInt(v, 10) } });
+    const r = await api('pages', { method: 'POST', body: { title, section_id: v === 'top' ? null : parseInt(v, 10) } });
     await reload();
     S.editing = r.id;
     history.pushState(null, '', '/' + r.slug);
@@ -1171,7 +1265,6 @@
     }
     const dlg = el('dialog', { class: 'dlg dlg-wide' });
     const field = (label, input, hint) => el('div', { class: 'field' }, el('label', {}, label), input, hint ? el('small', {}, hint) : null);
-    const title = el('input', { value: s.site_title, required: true });
     const from = el('input', { type: 'email', value: s.email_from, placeholder: 'name@example.org' });
     const host = el('input', { value: s.smtp_host, placeholder: t('e.g. smtp.gmail.com') });
     const port = el('input', { value: s.smtp_port || '465', placeholder: '465' });
@@ -1179,8 +1272,6 @@
     const pass = el('input', { type: 'password', placeholder: s.smtp_pass_set ? t('•••••••• (saved, leave empty to keep)') : t('password / app password'), autocomplete: 'new-password' });
     const lang = el('select', {}, el('option', { value: 'en' }, 'English'), el('option', { value: 'sv' }, 'Svenska'));
     lang.value = s.language || 'en';
-    const tagline = el('input', { value: s.tagline || '' });
-    const footer = el('input', { value: s.footer || '' });
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
     const gsheet = el('input', { value: s.google_sheet || '', placeholder: 'https://docs.google.com/spreadsheets/d/…', autocomplete: 'off' });
     const visitorWrites = tables().some((x) => !x.config.sheet && (x.config.public_add || x.config.public_edit));
@@ -1196,10 +1287,7 @@
     const testNote = el('div', { class: 'admin-note' });
 
     const collect = () => ({
-      site_title: title.value,
       language: lang.value,
-      tagline: tagline.value,
-      footer: footer.value,
       visitor_password: gate.value,
       limits: Object.fromEntries(Object.entries(limitInputs).map(([k, i]) => [k, i.value])),
       email_from: from.value,
@@ -1252,10 +1340,7 @@
         },
       },
       el('h3', {}, t('Settings')),
-      field(t('Site name'), title, t('Shown at the top of the menu and in the browser tab.')),
       field(t('Language'), lang, t('The language of menus and buttons. Your own texts are not translated.')),
-      field(t('Tagline'), tagline, t('A short line under the site name. Optional.')),
-      field(t('Footer'), footer, t('Shown at the bottom of every page, e.g. a contact address. Optional.')),
       field(t('Google Sheet'), gsheet, t('The open Google Sheet that holds the tables, one tab per table. Share it as "Anyone with the link can edit" so people can add themselves.')),
       field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
       // Limits and the human check only matter where visitors change things on the site itself (not in the Google Sheet).
@@ -1290,7 +1375,7 @@
     dlg.addEventListener('close', () => dlg.remove());
     document.body.append(dlg);
     dlg.showModal();
-    title.focus();
+    lang.focus();
   }
   async function logout() {
     if (S.dirty && !(await confirmDlg(t('Unsaved changes'), t('Log out anyway?'), t('Log out')))) return;
@@ -2258,7 +2343,7 @@
   function tableHead(inner, sec, sheet) {
     const admin = S.site.admin;
     const cfg = sec.config;
-    const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
+    const head = el('div', { class: 'page-head' }, editable(el('h1', { class: 'page-title' }, sec.name), sec.name, (name) => renameSection(sec, name)));
     const tools = el('div', { class: 'page-tools' });
     if (cfg.sheet) {
       // Tables from the Google Sheet: people add and edit rows in the sheet's tab.
@@ -2269,7 +2354,14 @@
           ? el('a', { class: 'btn', href: secUrl(sec) }, svg(ICON.list, 'width="15" height="15"'), t('Back to the list'))
           : el('a', { class: 'btn' + (cfg.public_add || cfg.public_edit || admin ? ' primary' : ''), href: secUrl(sec) + (cfg.calendar ? '/new' : '?sheet') }, svg(cfg.public_add || admin ? ICON.plus : ICON.grid, 'width="15" height="15"'), addLabel(sec))
       );
-    if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Table settings'), 'aria-label': t('Table settings'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
+    if (admin && !sheet && (cfg.sheet || cfg.calendar))
+      tools.append(
+        iconBtn('edit', t('Change the button text'), async () => {
+          const v = await dialog({ title: t('Button text'), text: cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : '', input: { value: addLabel(sec) }, confirm: t('Save') });
+          if (v != null) await saveConfig(sec, (x) => (x.add_label = v.trim()));
+        }, 'pen')
+      );
+    if (admin) tools.append(el('button', { class: 'btn', type: 'button', title: t('Page options'), 'aria-label': t('Page options'), onclick: (e) => tableMenu(e.currentTarget, sec) }, svg(ICON.dots, 'width="16" height="16"')));
     head.append(tools);
     inner.append(head);
     if (cfg.intro && !sheet) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
@@ -2314,7 +2406,14 @@
 
     const live = all.filter((e) => !e.pending);
     const search = el('input', { class: 'table-search', type: 'search', placeholder: cfg.search_placeholder || t('Search…'), value: st.query, 'aria-label': t('Search') });
-    inner.append(search);
+    inner.append(
+      admin
+        ? el('div', { class: 'search-wrap' }, search, iconBtn('edit', t('Change the search box text'), async () => {
+            const v = await dialog({ title: t('Search box text'), input: { value: cfg.search_placeholder || t('Search…') }, confirm: t('Save') });
+            if (v) await saveConfig(sec, (x) => (x.search_placeholder = v));
+          }, 'pen'))
+        : search
+    );
     // Group buttons. Admins choose them with the pen next to the bar.
     const groupName = (g) => (g ? colOf(sec, g)?.label || g : t('Alphabetically'));
     const pen = admin ? iconBtn('edit', t('Choose how the table can be grouped'), () => editGroups(sec)) : null;
@@ -2323,11 +2422,21 @@
         el(
           'div',
           { class: 'group-bar' },
-          el('span', { class: 'group-label' }, t('Group')),
+          admin ? el('span', { class: 'group-label' }, t('Group')) : groups.length > 1 ? el('span', { class: 'group-label' }, t('Group')) : null,
           groups.length > 1
             ? el('div', { class: 'segmented', role: 'group' }, groups.map((g, i) => el('button', { type: 'button', 'aria-pressed': String(i === st.group), onclick: () => { st.group = i; render(); } }, groupName(g))))
             : el('span', { class: 'muted' }, groupKey ? t('By {name}', { name: groupName(groupKey) }) : t('Not grouped')),
-          pen
+          pen,
+          // How the table itself looks.
+          admin ? el('span', { style: { flex: 1 } }) : null,
+          admin
+            ? iconBtn('dots', t('Table display'), (e) =>
+                showMenu(e.currentTarget, [
+                  { text: t('Show column headers'), check: !cfg.hide_headers, run: () => saveConfig(sec, (x) => (x.hide_headers = !x.hide_headers)) },
+                  { text: t('Show as a plain list'), check: cfg.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
+                ])
+              )
+            : null
         )
       );
     // Admins: columns hidden in this view, one click to show them again.
@@ -2374,8 +2483,9 @@
           { class: 'table-wrap' },
           el(
             'table',
-            { class: 'data' + (grouped.some(([n]) => n) ? ' grouped' : '') },
-            el('thead', {}, el('tr', {}, shownCols.map(th))),
+            { class: 'data' + (grouped.some(([n]) => n) ? ' grouped' : '') + (cfg.hide_headers ? ' no-head' : '') },
+            // Hidden headers: visitors don't see them; admins see them faded, for the column menus.
+            cfg.hide_headers && !admin ? null : el('thead', {}, el('tr', {}, shownCols.map(th))),
             grouped.map(([name, es]) =>
               el(
                 'tbody',
@@ -2726,7 +2836,6 @@
       ...(c.key !== cfg.title ? [{ text: t('Hide in the table'), run: () => setHidden(sec, c.key, true) }] : []),
       ...(left >= 0 ? [{ text: t('Move left'), run: () => move(left) }] : []),
       ...(right < cfg.columns.length ? [{ text: t('Move right'), run: () => move(right) }] : []),
-      ...(c.key !== cfg.title ? [{ text: t('Use as the name of each row'), run: () => saveConfig(sec, (x) => (x.title = c.key)) }] : []),
       '-',
       cfg.sheet ? { text: t('Open the tab in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') } : { text: t('Edit columns in the sheet…'), run: () => navigate(secUrl(sec) + '?sheet') },
     ]);
@@ -3308,42 +3417,43 @@
     await saveConfig(sec, (x) => (x.sheet = { gid: m[1] }));
   }
 
-  async function newSectionFlow() {
-    const kind = await dialog({
-      title: t('New section'),
-      text: t('A text section holds pages that admins write. A table shows one tab of the site’s Google Sheet, like People or Library: anyone adds rows in the sheet, and the site shows them in its own design. A calendar lists upcoming and past events that admins add.'),
-      select: { options: [{ value: 'pages', label: t('Text') }, { value: 'table', label: t('Table (a tab in the Google Sheet)') }, { value: 'calendar', label: t('Calendar') }], value: 'pages' },
-      confirm: t('Next'),
-    });
-    if (!kind) return;
-    const name = await dialog({ title: kind === 'table' ? t('Name of the table') : kind === 'calendar' ? t('Name of the calendar') : t('Section name'), input: { placeholder: kind === 'table' ? t('e.g. Members') : kind === 'calendar' ? t('e.g. Events') : '' }, confirm: kind === 'table' ? t('Next') : t('Create') });
+  // The menu's "+": a section (a folder for pages), a text page, a table (a tab of the Google Sheet) or a calendar.
+  async function addItem(kind, parentId) {
+    const titles = { section: t('New section'), text: t('New page'), table: t('Name of the table'), calendar: t('Name of the calendar') };
+    const hints = { section: t('A section is a folder in the menu for pages, tables and calendars.'), text: '', table: '', calendar: t('A calendar lists upcoming and past events that admins add.') };
+    const name = await dialog({ title: titles[kind], text: hints[kind], input: { placeholder: kind === 'table' ? t('e.g. Members') : kind === 'calendar' ? t('e.g. Events') : '' }, confirm: kind === 'table' ? t('Next') : t('Create') });
     if (!name) return;
-    let tab_url = null;
-    if (kind === 'table') {
-      const sheet = S.site.settings.google_sheet;
-      tab_url = await dialog({
-        title: t('Link a tab of the Google Sheet'),
-        text: sheet
-          ? t('Every table is a tab in the site’s Google Sheet, where people add and edit rows. In the sheet, add a new tab, write the column names in its first row, then copy the tab’s address from the browser (it ends with #gid= and a number) and paste it here.')
-          : t('Every table is a tab in a Google Sheet shared as "Anyone with the link can view" (or edit, if anyone may add rows). Create the tab, write the column names in its first row, then copy the tab’s address from the browser and paste it here.'),
-        link: sheet ? { href: sheet, text: t('Open the Google Sheet') } : null,
-        input: { placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' },
-        confirm: t('Create'),
-      });
-      if (!tab_url) return;
-    }
-    let r;
     try {
-      r = await api('sections', { method: 'POST', body: { name, kind, tab_url } });
+      if (kind === 'text') {
+        const r = await api('pages', { method: 'POST', body: { title: name, section_id: parentId } });
+        if (parentId) S.openSections.add(parentId), saveOpen();
+        await reload();
+        S.editing = r.id;
+        return navigate('/' + r.slug);
+      }
+      let tab_url = null;
+      if (kind === 'table') {
+        const sheet = S.site.settings.google_sheet;
+        tab_url = await dialog({
+          title: t('Link a tab of the Google Sheet'),
+          text: sheet
+            ? t('Every table is a tab in the site’s Google Sheet, where people add and edit rows. In the sheet, add a new tab, write the column names in its first row, then copy the tab’s address from the browser (it ends with #gid= and a number) and paste it here.')
+            : t('Every table is a tab in a Google Sheet shared as "Anyone with the link can view" (or edit, if anyone may add rows). Create the tab, write the column names in its first row, then copy the tab’s address from the browser and paste it here.'),
+          link: sheet ? { href: sheet, text: t('Open the Google Sheet') } : null,
+          input: { placeholder: 'https://docs.google.com/spreadsheets/d/…#gid=…' },
+          confirm: t('Create'),
+        });
+        if (!tab_url) return;
+      }
+      const r = await api('sections', { method: 'POST', body: { name, kind: kind === 'section' ? 'pages' : kind, tab_url, parent_id: parentId } });
+      S.openSections.add(parentId || r.id);
+      saveOpen();
+      await reload();
+      if (kind === 'section') render();
+      else navigate('/' + r.slug);
     } catch (ex) {
-      return toast(ex.message, true);
+      toast(ex.message, true);
     }
-    S.openSections.add(r.id);
-    saveOpen();
-    await reload();
-    if (kind === 'table') navigate('/' + r.slug);
-    else if (kind === 'calendar') navigate('/' + r.slug);
-    else render();
   }
 
   const renameItem = (sec) => ({
@@ -3374,28 +3484,9 @@
     const all = sections();
     if (sec.config.sheet)
       return showMenu(anchor, [
-        renameItem(sec),
-        {
-          text: t('Button text…'),
-          run: async () => {
-            const v = await dialog({ title: t('Button text'), text: t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.'), input: { value: addLabel(sec) }, confirm: t('Save') });
-            if (v != null) await saveConfig(sec, (x) => (x.add_label = v.trim()));
-          },
-        },
-        {
-          text: t('Search box text…'),
-          run: async () => {
-            const v = await dialog({ title: t('Search box text'), input: { value: sec.config.search_placeholder || t('Search…') }, confirm: t('Save') });
-            if (v) await saveConfig(sec, (x) => (x.search_placeholder = v));
-          },
-        },
-        { text: t('Show as a plain list'), check: sec.config.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
-        '-',
         { text: t('Open in Google Sheets'), run: () => window.open(sec.sheet_url, '_blank', 'noopener') },
         { text: t('Linked tab…'), run: () => linkTab(sec) },
         '-',
-        { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
-        { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
         '-',
         {
           text: t('Remove from the site'),
@@ -3412,12 +3503,9 @@
     // Calendars: events are added and edited on the calendar page itself.
     if (sec.config.calendar)
       return showMenu(anchor, [
-        renameItem(sec),
         { text: t('Change log…'), run: () => changeLog(sec) },
         { text: t('Download as CSV'), run: () => exportCsv(sec) },
         '-',
-        { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
-        { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
         '-',
         deleteTableItem(sec, t('Delete the calendar'), t('The calendar and all its {n} events are deleted for good. Type the name of the calendar to confirm.')),
       ]);
@@ -3436,8 +3524,6 @@
       { text: t('Import CSV…'), run: () => importCsv(sec) },
       { text: t('Download as CSV'), run: () => exportCsv(sec) },
       '-',
-      { text: t('Move up'), run: () => move(all, sec, -1, 'sections/reorder') },
-      { text: t('Move down'), run: () => move(all, sec, 1, 'sections/reorder') },
       '-',
       deleteTableItem(sec, t('Delete the table'), t('The table and all its {n} rows are deleted for good. Download a CSV first if you may need them. Type the name of the table to confirm.')),
     ]);

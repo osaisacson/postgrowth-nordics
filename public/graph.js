@@ -53,6 +53,18 @@
           const id = queue.shift();
           for (const nb of adj.get(id)) if (!this.depth.has(nb)) this.depth.set(nb, this.depth.get(id) + 1), queue.push(nb);
         }
+        // Which first-ring node (e.g. country) each node hangs from, and how big each branch is, so the
+        // branches can share the circle by size, however many there are.
+        this.branchOf = new Map();
+        for (const id of adj.get(centre.id)) this.branchOf.set(id, id);
+        const order = [...this.depth.entries()].sort((x, y) => x[1] - y[1]);
+        for (const [id, d] of order) {
+          if (d < 2) continue;
+          const up = adj.get(id).find((nb) => this.depth.get(nb) === d - 1 && this.branchOf.has(nb));
+          if (up) this.branchOf.set(id, this.branchOf.get(up));
+        }
+        this.branchSize = new Map();
+        for (const b of this.branchOf.values()) this.branchSize.set(b, (this.branchSize.get(b) || 0) + 1);
         const maxD = Math.max(1, ...this.depth.values());
         for (const n of this.nodes) if (!this.depth.has(n.id)) this.depth.set(n.id, maxD + 1);
         // Start each node on its ring, spread around, so the layout untangles quickly.
@@ -176,8 +188,32 @@
         const f = ((d - (this.radial ? 110 : this.spacious ? 140 : 95)) / d) * (this.radial ? 0.03 : 0.06) * a * w;
         p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f;
       }
+      // Radial mode: the first ring (e.g. countries) shares the circle, each branch getting room by its
+      // size, in the order they already sit in, so no side of the centre is left empty.
+      const target = new Map();
+      const sectors = new Map(); // first-ring node -> half the angle its branch may use
+      if (this.radial && this.branchSize && this.branchSize.size > 1) {
+        const ring1 = nodes.filter((n) => this.depth.get(n.id) === 1);
+        const ang = (n) => Math.atan2(n.y, n.x);
+        ring1.sort((p, q) => ang(p) - ang(q));
+        const w = ring1.map((n) => 1 + Math.sqrt(this.branchSize.get(n.id) || 1));
+        const total = w.reduce((x, y) => x + y, 0);
+        // Keep the whole fan turned the way it already faces.
+        let start = ang(ring1[0]) - (w[0] / total) * Math.PI;
+        ring1.forEach((n, i) => {
+          const mid = start + (w[i] / total) * Math.PI;
+          target.set(n, mid);
+          sectors.set(n, (w[i] / total) * Math.PI * 0.85);
+          start += (w[i] / total) * Math.PI * 2;
+        });
+      }
       // gravity (or, in radial mode, a pull towards the node's ring) + integrate
       for (const n of nodes) {
+        if (target.has(n) && n !== this.drag) {
+          const tx = Math.cos(target.get(n)) * this.ring, ty = Math.sin(target.get(n)) * this.ring;
+          n.vx += (tx - n.x) * 0.05 * Math.max(a, 0.3);
+          n.vy += (ty - n.y) * 0.05 * Math.max(a, 0.3);
+        }
         if (this.radial && this.depth.has(n.id)) {
           const d = this.depth.get(n.id);
           if (d === 0 && n !== this.drag) { n.x = n.y = n.vx = n.vy = 0; continue; }
@@ -198,6 +234,20 @@
             const tx = (sx / sl) * d * this.ring, ty = (sy / sl) * d * this.ring;
             n.vx += (tx - n.x) * 0.02 * a;
             n.vy += (ty - n.y) * 0.02 * a;
+          }
+          // ...and stays inside its branch's share of the circle (e.g. a person by their country).
+          const b = d > 1 && this.branchOf && this.byId.get(this.branchOf.get(n.id));
+          const half = b && sectors.get(b);
+          if (half) {
+            let off = Math.atan2(n.y, n.x) - Math.atan2(b.y, b.x);
+            off = Math.atan2(Math.sin(off), Math.cos(off));
+            const over = Math.abs(off) - half;
+            if (over > 0) {
+              const r = Math.sqrt(n.x * n.x + n.y * n.y) || 1;
+              const push = -Math.sign(off) * over * r * 0.08 * Math.max(a, 0.3);
+              n.vx += (-n.y / r) * push;
+              n.vy += (n.x / r) * push;
+            }
           }
         } else {
           n.vx -= n.x * (this.spacious ? 0.006 : 0.012) * a;

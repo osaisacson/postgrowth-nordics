@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS sections (
   sort INTEGER NOT NULL DEFAULT 0,
   kind TEXT NOT NULL DEFAULT 'pages',
   slug TEXT,
-  config TEXT NOT NULL DEFAULT '{}'
+  config TEXT NOT NULL DEFAULT '{}',
+  parent_id INTEGER              -- a section ('pages') this table or calendar sits in; NULL = top level
 );
 CREATE TABLE IF NOT EXISTS pages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

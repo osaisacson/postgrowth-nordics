@@ -511,7 +511,35 @@ const CALENDAR_TABLE = (t) => ({
   network_label: t('Related events'),
 });
 
+// The next free place in a menu level: pages and sections there share one order.
+async function nextSort(db, parentId) {
+  const r = await db
+    .prepare('SELECT MAX(m) AS m FROM (SELECT MAX(sort) AS m FROM pages WHERE section_id IS ?1 AND is_home = 0 UNION ALL SELECT MAX(sort) FROM sections WHERE parent_id IS ?1)')
+    .bind(parentId)
+    .first();
+  return (r && r.m != null ? r.m : -1) + 1;
+}
+
 async function contentRoutes({ env, parts, method, me, db, body, settings, t }) {
+  // The menu after a drag: one level's items in their new order, e.g. ["s3", "p12", "s7"]. Items
+  // dragged in from elsewhere move into that level. Sections can't go inside another section.
+  if (parts[0] === 'nav' && parts[1] === 'order' && method === 'POST') {
+    const parent = body.parent_id ? parseInt(body.parent_id, 10) : null;
+    if (parent) {
+      const p = await db.prepare("SELECT kind, parent_id FROM sections WHERE id = ?").bind(parent).first();
+      if (!p || p.kind !== 'pages') return json({ error: 'Not found' }, 404);
+    }
+    const stmts = [];
+    (Array.isArray(body.items) ? body.items : []).slice(0, 500).forEach((it, i) => {
+      const m = /^([sp])(\d+)$/.exec(String(it));
+      if (!m) return;
+      if (m[1] === 'p') stmts.push(db.prepare('UPDATE pages SET sort = ?, section_id = ? WHERE id = ? AND is_home = 0').bind(i, parent, +m[2]));
+      else stmts.push(db.prepare("UPDATE sections SET sort = ?, parent_id = ? WHERE id = ? AND (? IS NULL OR kind = 'table')").bind(i, parent, +m[2], parent));
+    });
+    if (stmts.length) await db.batch(stmts);
+    return json({ ok: true });
+  }
+
   if (parts[0] === 'sections') {
     if (parts[1] === 'reorder' && method === 'POST') {
       await db.batch((body.ids || []).map((id, i) => db.prepare('UPDATE sections SET sort = ? WHERE id = ?').bind(i, id)));
@@ -543,8 +571,13 @@ async function contentRoutes({ env, parts, method, me, db, body, settings, t }) 
         config = cleanConfig({ columns, title: columns[0] && columns[0].key, sheet: { gid }, public_add: true, public_edit: true, add_label: t('Add to {table}', { table: name }), groups: [] });
       }
       const slug = await uniqueSlug(db, name);
-      const max = await db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM sections').first();
-      const r = await db.prepare('INSERT INTO sections (name, sort, kind, slug, config) VALUES (?, ?, ?, ?, ?)').bind(name, max.m + 1, kind, slug, JSON.stringify(config)).run();
+      // Tables and calendars can be made inside a section; sections themselves stay at the top level.
+      let parent = kind === 'table' && body.parent_id ? parseInt(body.parent_id, 10) : null;
+      if (parent && !(await db.prepare("SELECT 1 FROM sections WHERE id = ? AND kind = 'pages'").bind(parent).first())) parent = null;
+      const r = await db
+        .prepare('INSERT INTO sections (name, sort, kind, slug, config, parent_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(name, await nextSort(db, parent), kind, slug, JSON.stringify(config), parent)
+        .run();
       return json({ id: r.meta.last_row_id, slug });
     }
     const id = parseInt(parts[1], 10);
@@ -569,6 +602,8 @@ async function contentRoutes({ env, parts, method, me, db, body, settings, t }) 
       stmts.push(
         db.prepare('DELETE FROM pages WHERE section_id = ? AND is_home = 0').bind(id),
         db.prepare('UPDATE pages SET section_id = NULL WHERE section_id = ?').bind(id),
+        // Tables and calendars inside it move to the top level rather than being deleted with it.
+        db.prepare('UPDATE sections SET parent_id = NULL WHERE parent_id = ?').bind(id),
         db.prepare('DELETE FROM table_rows WHERE section_id = ?').bind(id),
         db.prepare('DELETE FROM row_changes WHERE section_id = ?').bind(id),
         db.prepare('DELETE FROM sections WHERE id = ?').bind(id)
@@ -615,10 +650,9 @@ async function contentRoutes({ env, parts, method, me, db, body, settings, t }) 
       if (content.length > MAX_PAGE) return json({ error: t('The page is too long.') }, 400);
       const sectionId = body.section_id ?? null;
       const slug = await uniqueSlug(db, title);
-      const max = await db.prepare('SELECT COALESCE(MAX(sort), -1) AS m FROM pages WHERE section_id IS ?').bind(sectionId).first();
       const r = await db
         .prepare('INSERT INTO pages (section_id, title, slug, content, sort, options) VALUES (?, ?, ?, ?, ?, ?)')
-        .bind(sectionId, title, slug, content, max.m + 1, JSON.stringify(body.options || {}))
+        .bind(sectionId, title, slug, content, await nextSort(db, sectionId), JSON.stringify(body.options || {}))
         .run();
       return json({ id: r.meta.last_row_id, slug });
     }
@@ -794,6 +828,7 @@ function cleanConfig(c) {
     add_label: String(c.add_label || '').slice(0, 80),
     search_placeholder: String(c.search_placeholder || '').slice(0, 80),
     layout: c.layout === 'list' ? 'list' : 'table',
+    ...(c.hide_headers ? { hide_headers: true } : {}),
     views,
     ...(c.sheet && gidFrom('#gid=' + (c.sheet.gid || '')) ? { sheet: { gid: String(c.sheet.gid) } } : {}),
     ...(c.calendar ? { calendar: true, admin_label: String(c.admin_label || 'Events').slice(0, 60), network_label: String(c.network_label || 'Related events').slice(0, 60) } : {}),
