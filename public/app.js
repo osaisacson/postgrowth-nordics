@@ -1644,7 +1644,7 @@
     if (!editorScript)
       editorScript = new Promise((resolve, reject) => {
         const s = document.createElement('script');
-        s.src = '/editor.js';
+        s.src = '/editor.js' + ((document.querySelector('script[src*="/app.js?v="]')?.src.match(/\?v=.*/) || [''])[0]);
         s.onload = resolve;
         s.onerror = () => reject(new Error(t('Could not load the editor')));
         document.head.append(s);

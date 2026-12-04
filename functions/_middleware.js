@@ -1,6 +1,7 @@
 // Injects site data and per-page <title>/meta into the HTML shell so pages render instantly and share nicely.
 // Also shows the optional visitor password page (Settings → Visitor password).
 import { getSite, currentAdmin, passedGate } from '../lib/server.js';
+import { ASSET_VERSION } from '../lib/version.js';
 
 const ASSET = /\.(js|css|svg|png|jpe?g|webp|ico|txt|json|map|woff2?)$/i;
 
@@ -54,6 +55,9 @@ export async function onRequest(context) {
     .on('meta[property="og:title"]', { element(el) { el.setAttribute('content', title); } })
     .on('meta[property="og:description"]', { element(el) { el.setAttribute('content', desc); } })
     .on('head', { element(el) { el.append(`<script>window.__SITE__=${data}</script>`, { html: true }); } })
+    // Versioned script and style links, so browsers fetch the new files right after a deploy.
+    .on('script[src^="/"]', { element(el) { el.setAttribute('src', el.getAttribute('src') + '?v=' + ASSET_VERSION); } })
+    .on('link[rel="stylesheet"][href^="/"]', { element(el) { el.setAttribute('href', el.getAttribute('href') + '?v=' + ASSET_VERSION); } })
     .transform(res);
   const headers = new Headers(out.headers);
   headers.set('Cache-Control', 'no-store');

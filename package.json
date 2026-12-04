@@ -4,8 +4,9 @@
   "description": "Editable website with built-in tables on Cloudflare free plan",
   "scripts": {
     "dev": "wrangler pages dev --port 8788",
-    "deploy": "npm run build:editor && wrangler pages deploy",
-    "build:editor": "esbuild editor/editor.js --bundle --minify --format=iife --outfile=public/editor.js"
+    "deploy": "npm run build:editor && npm run version && wrangler pages deploy",
+    "build:editor": "esbuild editor/editor.js --bundle --minify --format=iife --outfile=public/editor.js",
+    "version": "node -e \"require('fs').writeFileSync('lib/version.js', 'export const ASSET_VERSION = ' + JSON.stringify(Date.now().toString(36)) + ';\\n')\""
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",
