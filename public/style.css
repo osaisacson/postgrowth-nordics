@@ -564,5 +564,18 @@ table.data th.col-title { white-space: nowrap; }
 .props dd:hover .field-eye, .props dd.page-hidden .field-eye, .long-label:hover .field-eye, .page-hidden > .long-label .field-eye, .field-eye:focus { opacity: 1; }
 .entry-img-wrap { position: relative; }
 .entry-img-wrap .field-eye { position: absolute; top: 8px; right: 8px; background: #fff; }
-.entry-empty { margin-top: 24px; }
-.entry-empty .chip-btn { cursor: default; }
+
+/* Admin options on table and calendar pages: one panel at the top that folds away */
+.admin-panel { margin: -12px 0 20px; border: 1px dashed var(--border); border-radius: 10px; background: #fbfcfb; font-family: var(--font); font-size: 13px; }
+.admin-panel > summary { cursor: pointer; padding: 8px 14px; color: var(--text-muted); list-style: none; user-select: none; }
+.admin-panel > summary::-webkit-details-marker { display: none; }
+.admin-panel > summary::before { content: '▸'; display: inline-block; width: 1em; transition: transform .15s; }
+.admin-panel[open] > summary::before { transform: rotate(90deg); }
+.admin-panel .ap { padding: 2px 14px 12px; display: grid; gap: 10px; }
+.admin-panel .ap-row { display: grid; grid-template-columns: 90px 1fr; gap: 12px; align-items: start; }
+.admin-panel .ap-label { color: var(--text-muted); padding-top: 5px; }
+.admin-panel .ap-body { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.admin-panel .ap-hint { flex-basis: 100%; }
+.admin-panel a.chip-btn { text-decoration: none; color: inherit; }
+.admin-panel .chip-btn.danger { color: var(--danger, #b3261e); margin-left: auto; }
+@media (max-width: 640px) { .admin-panel .ap-row { grid-template-columns: 1fr; gap: 4px; } }
