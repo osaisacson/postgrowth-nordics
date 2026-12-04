@@ -2426,21 +2426,28 @@
           groups.length > 1
             ? el('div', { class: 'segmented', role: 'group' }, groups.map((g, i) => el('button', { type: 'button', 'aria-pressed': String(i === st.group), onclick: () => { st.group = i; render(); } }, groupName(g))))
             : el('span', { class: 'muted' }, groupKey ? t('By {name}', { name: groupName(groupKey) }) : t('Not grouped')),
-          pen,
-          // How the table itself looks.
-          admin ? el('span', { style: { flex: 1 } }) : null,
-          admin
-            ? iconBtn('dots', t('Table display'), (e) =>
-                showMenu(e.currentTarget, [
-                  { text: t('Show column headers'), check: !cfg.hide_headers, run: () => saveConfig(sec, (x) => (x.hide_headers = !x.hide_headers)) },
-                  { text: t('Show as a plain list'), check: cfg.layout === 'list', run: () => saveConfig(sec, (x) => (x.layout = x.layout === 'list' ? 'table' : 'list')) },
-                ])
-              )
-            : null
+          pen
+        )
+      );
+    // Admins: how the table looks, for everyone (admins included).
+    const mode = cfg.layout === 'list' ? 'list' : cfg.hide_headers ? 'nohead' : 'head';
+    if (admin)
+      inner.append(
+        el(
+          'div',
+          { class: 'group-bar' },
+          el('span', { class: 'group-label' }, t('Visual options')),
+          el(
+            'div',
+            { class: 'segmented', role: 'group' },
+            [['head', t('Column headers')], ['nohead', t('No column headers')], ['list', t('Plain list')]].map(([m, label]) =>
+              el('button', { type: 'button', 'aria-pressed': String(m === mode), onclick: () => m !== mode && saveConfig(sec, (x) => ((x.layout = m === 'list' ? 'list' : 'table'), (x.hide_headers = m === 'nohead'))) }, label)
+            )
+          )
         )
       );
     // Admins: columns hidden in this view, one click to show them again.
-    const hiddenCols = admin && cfg.layout !== 'list' ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey && !c.auto) : [];
+    const hiddenCols = admin && mode === 'head' ? visibleCols(sec).filter((c) => hidden.has(c.key) && c.key !== groupKey && !c.auto) : [];
     if (hiddenCols.length)
       inner.append(
         el(
@@ -2484,8 +2491,7 @@
           el(
             'table',
             { class: 'data' + (grouped.some(([n]) => n) ? ' grouped' : '') + (cfg.hide_headers ? ' no-head' : '') },
-            // Hidden headers: visitors don't see them; admins see them faded, for the column menus.
-            cfg.hide_headers && !admin ? null : el('thead', {}, el('tr', {}, shownCols.map(th))),
+            cfg.hide_headers ? null : el('thead', {}, el('tr', {}, shownCols.map(th))),
             grouped.map(([name, es]) =>
               el(
                 'tbody',
