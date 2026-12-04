@@ -534,10 +534,10 @@ table.data th:first-child, table.data td:first-child { padding-left: 0; }
 table.data th:last-child, table.data td:last-child { padding-right: 0; }
 table.data tbody tr:last-child td { border-bottom: 0; }
 table.data tbody tr:not(.group-row):hover { background: #f7f8f7; }
-table.data.grouped tr.group-row th { border-bottom: 1px solid var(--border); padding: 22px 0 8px; font-size: 1.05rem; color: var(--text); }
+table.data.grouped tr.group-row th { border-bottom: 1px solid var(--border); padding: 48px 0 8px; font-size: 1.05rem; color: var(--text); }
 table.data.grouped tbody:first-of-type tr.group-row th { padding-top: 12px; }
 table.data.no-head.grouped tbody:first-of-type tr.group-row th { padding-top: 0; }
-.group-title { border-bottom: 1px solid var(--border); padding-bottom: 6px; font-size: 1.05rem; color: var(--text); margin: 28px 0 4px; }
+.group-title { border-bottom: 1px solid var(--border); padding-bottom: 6px; font-size: 1.05rem; color: var(--text); margin: 48px 0 4px; }
 .plain-list li { border-bottom: 1px solid #f0f0f0; padding: 9px 0; }
 .plain-list li:last-child { border-bottom: 0; }
 .plain-list li:hover { background: none; }
