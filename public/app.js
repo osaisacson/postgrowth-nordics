@@ -1666,8 +1666,8 @@
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, sec.name));
     const tools = el('div', { class: 'page-tools' });
     if (cfg.sheet) {
-      // Tables from the Google Sheet: people add and edit rows in the sheet's tab.
-      if (sec.sheet_url) tools.append(el('a', { class: 'btn primary', href: sec.sheet_url, target: '_blank', rel: 'noopener', title: t('Opens the Google Sheet') }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
+      // Tables from the Google Sheet: admins add and edit rows in the sheet's tab.
+      if (admin && sec.sheet_url) tools.append(el('a', { class: 'btn primary', href: sec.sheet_url, target: '_blank', rel: 'noopener', title: t('Opens the Google Sheet') }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
     } else if (cfg.calendar && admin) {
       tools.append(el('a', { class: 'btn primary', href: secUrl(sec) + '/new' }, svg(ICON.plus, 'width="15" height="15"'), addLabel(sec)));
     }
