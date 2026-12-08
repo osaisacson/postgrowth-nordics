@@ -75,7 +75,6 @@ window.I18N = {
     "Edit": "Redigera",
     "Edit button text…": "Redigera knapptext…",
     "Edit calendar": "Redigera kalendern",
-    "Edit in Google Sheets": "Redigera i Google Sheets",
     "Edit table": "Redigera tabellen",
     "Email": "E-post",
     "Email of new admin": "E-post till ny admin",

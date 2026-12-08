@@ -736,7 +736,8 @@
     const { out, ghosts } = linkIndex();
     const I = idx();
     const links = [];
-    for (const [src, set] of out) for (const target of set) links.push({ source: src, target });
+    // Links to pages that don't exist (yet), like [[Library]] naming a table, are left out of the map.
+    for (const [src, set] of out) for (const target of set) if (!target.startsWith('g:')) links.push({ source: src, target });
     for (const [a, b] of I.links) links.push({ source: a, target: b });
     const label = (id) => {
       if (id.startsWith('g:')) return ghosts.get(id);
@@ -778,12 +779,12 @@
       links.length = 0;
       links.push(...keep);
       ids = new Set();
-      if (first) for (const p of pages()) ids.add('p' + p.id);
+      if (first && home()) ids.add('p' + home().id); // other pages show only where they link to something
       for (const e of I.entries.values()) if (lens.secs.has(e.sec.id)) ids.add(e.id);
       for (const l of keep) ids.add(l.source), ids.add(l.target);
       for (const id of [...ids]) if (id.startsWith('tag:') && !id.startsWith('tag:' + lens.hub + '/')) ids.delete(id);
     } else {
-      ids = new Set([...pages().map((p) => 'p' + p.id), ...ghosts.keys(), ...[...I.entries.values()].map((e) => e.id), ...I.tags.keys()]);
+      ids = new Set([...pages().map((p) => 'p' + p.id), ...[...I.entries.values()].map((e) => e.id), ...I.tags.keys()]);
     }
     return {
       nodes: [...ids].map((id) => {
@@ -1604,7 +1605,7 @@
       el('p', { class: 'lead' }, t('Everything in the network and how it connects. Drag to move, scroll or pinch to zoom, click to open.'))
     );
     const lenses = mapLenses();
-    let lens = lenses.length > 1 ? lenses[0] : null;
+    let lens = lenses[0] || null; // with one view, use it without showing a switch
     const card = el('div', { class: 'graph-card map-card' });
     const canvas = el('canvas', { 'aria-label': t('Full map'), role: 'img' });
     let graph;
@@ -1985,9 +1986,9 @@
     const admin = S.site.admin;
     const head = el('div', { class: 'page-head' }, el('h1', { class: 'page-title' }, e.title));
     const tools = el('div', { class: 'page-tools' });
-    // Rows from the Google Sheet are changed in the sheet; calendar events are edited here by admins.
+    // Only admins see edit options: sheet rows open the sheet, calendar events are edited here.
     if (cfg.sheet) {
-      if (sec.sheet_url) tools.append(el('a', { class: 'btn', href: sec.sheet_url, target: '_blank', rel: 'noopener' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit in Google Sheets')));
+      if (admin && sec.sheet_url) tools.append(el('a', { class: 'btn', href: sec.sheet_url, target: '_blank', rel: 'noopener', title: t('Opens the Google Sheet') }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')));
     } else if (admin) {
       tools.append(
         el('a', { class: 'btn', href: e.url + '?edit' }, svg(ICON.edit, 'width="15" height="15"'), t('Edit')),
