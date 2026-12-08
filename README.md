@@ -131,12 +131,13 @@ Logged in as admin:
 - **Settings** (bottom of the menu): the site name, language, the link to your Google Sheet, and an optional visitor password.
 - **+** at the end of the menu adds a *Section* (a folder in the menu), a *Text* page, a *Table* or a *Calendar*. Open a section to find its own **+**. Drag menu items to reorder them, or into and out of sections.
 - **Table**: paste the link to a tab of the sheet (open the tab and copy the address from the browser; it ends in `#gid=…`).
-- On a table page:
-  - Click the title to rename it, and use the small pens to change the search box and button texts.
-  - **Group**: the pen chooses the group buttons (for example by country or topic).
-  - **Visual options**: column headers, no column headers, or a plain list of names.
-  - The small arrow on a column (or its chip) changes its type, shows it as badges, hides it or moves it. Hidden columns still show on each row's page.
-  - **⋯** opens the linked tab in Google Sheets, changes the button text, or deletes the table from the site (the sheet is not touched).
+- On a table page, **Edit table** (next to the title) opens one form with everything admins can change:
+  - The name, the button text and the search box text.
+  - The linked Google Sheet tab: open it, or change which tab the table shows.
+  - Layout: a table with column headers, a table without them, or a list of names only.
+  - Columns: one row per column, in the order shown. Choose each column's type (short text, long text, web address, email, tags, link to another table, date, image), and tick whether it shows **in the table**, **on each row's page**, and whether it is a **group by** button above the table. Use ↑↓ to reorder.
+  - Whether the table opens grouped or alphabetically, and **Delete page** (this only removes the page from the site; the sheet is not touched).
+- On a calendar page, **Add an event** writes a new event, and **Edit calendar** changes the name and button text, or deletes the calendar. Open an event to edit or delete it.
 - On a text page, **Edit** opens the editor; **⋯** has the page history, the table of contents, "Links here", make home page and delete.
 - **Admins**: add admins with a name, email and password, which you pass on yourself. Each admin can change their own name and password there.
 - **Recently deleted**: restore deleted pages.
