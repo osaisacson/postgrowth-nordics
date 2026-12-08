@@ -4,8 +4,8 @@
  * What it does (it never deletes or changes any entries):
  *  - Adds a "Lists" tab with the shared Topics and Countries, filled from what's already in the sheet.
  *  - Adds dropdowns that pick from earlier entries:
- *      People  → Topics (from Lists), Country (from Lists), Affiliations (from the Nodes tab)
- *      Library → Topics (from Lists), Connections to PGN (from the People tab)
+ *      Members → Topics (from Lists), Country (from Lists), Affiliations (from the Nodes tab)
+ *      Library → Topics (from Lists), PGN connections (from the Members tab)
  *      Nodes   → Country (from Lists)
  *    New values are still allowed: type them straight into the cell.
  *  - Keeps the shared lists growing by themselves: a new topic typed into any Topics column, or a
@@ -55,15 +55,15 @@ const MULTI = "Pick one or more. To add several, pick again or separate with com
 //   to: [tab, column] the list it is added to
 //   copy: other columns copied onto the new row, as { fromColumn: toColumn }
 const GROW = [
-  { tab: "People", column: "Topics", to: [LISTS_TAB, "Topics"] },
+  { tab: "Members", column: "Topics", to: [LISTS_TAB, "Topics"] },
   { tab: "Library", column: "Topics", to: [LISTS_TAB, "Topics"] },
-  { tab: "People", column: "Country", to: [LISTS_TAB, "Countries"] },
+  { tab: "Members", column: "Country", to: [LISTS_TAB, "Countries"] },
   { tab: "Nodes", column: "Country", to: [LISTS_TAB, "Countries"] },
-  { tab: "People", column: "Affiliations", to: ["Nodes", "Name"], copy: { "Country": "Country" } },
+  { tab: "Members", column: "Affiliations", to: ["Nodes", "Name"], copy: { "Country": "Country" } },
 ];
 
 const RULES = {
-  People: {
+  Members: {
     "Name": { hint: "Full name, as you want it shown. Readings in the Library link to people by this name." },
     "Affiliations": { list: ["Nodes", "Name"], hint: "Your organisation. Pick it from the list, or type a new one and it is added to the Nodes tab. " + MULTI },
     "Description": { hint: "One or two sentences about your work." },
@@ -78,7 +78,7 @@ const RULES = {
     "Citation": { hint: "Full citation, APA style, ideally with the DOI." },
     "Url": { url: true, hint: "Link to the publication, starting with https://" },
     "Topics": { list: [LISTS_TAB, "Topics"], hint: "What the reading is about. " + MULTI + " Missing a topic? Just type it; it is added to the shared list for everyone." },
-    "Connections to PGN (eg member authors)": { list: ["People", "Name"], hint: "Network members connected to this reading, e.g. authors. Pick names from the People tab so they get linked. " + MULTI },
+    "PGN connections": { list: ["Members", "Name"], hint: "Network members connected to this reading, e.g. authors. Pick names from the Members tab so they get linked. " + MULTI },
     "Comments": { hint: "Anything else worth knowing about this reading." },
   },
   Nodes: {
@@ -126,7 +126,7 @@ function setUpSheet() {
   }
   installGrowTrigger_(ss);
   const done = "Done. One last manual step for the columns where people pick several values " +
-    "(People: Topics and Affiliations; Library: Topics and Connections to PGN): select the column, " +
+    "(Members: Topics and Affiliations; Library: Topics and PGN connections): select the column, " +
     "open Data → Data validation, click the rule, set Advanced options → Display style to Chip, tick \"Allow multiple selections\", and press Done.";
   Logger.log(done);
   try { SpreadsheetApp.getUi().alert(done); } catch (err) { /* run from the editor: the log has it */ }
@@ -143,9 +143,9 @@ function setUpLists_(ss) {
   }
   const h = headerMap_(lists);
   const topics = new Set();
-  for (const [tab, col] of [["People", "Topics"], ["Library", "Topics"]]) collect_(ss, tab, col, topics);
+  for (const [tab, col] of [["Members", "Topics"], ["Library", "Topics"]]) collect_(ss, tab, col, topics);
   const countries = new Set(DEFAULT_COUNTRIES);
-  for (const [tab, col] of [["People", "Country"], ["Nodes", "Country"]]) collect_(ss, tab, col, countries);
+  for (const [tab, col] of [["Members", "Country"], ["Nodes", "Country"]]) collect_(ss, tab, col, countries);
   topUp_(lists, h["topics"], topics);
   topUp_(lists, h["countries"], countries);
 }
