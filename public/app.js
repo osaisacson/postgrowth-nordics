@@ -580,11 +580,11 @@
       const cls = nested ? 'nav-page' : 'nav-table';
       if (it.page) {
         const p = it.page;
-        return dragRow(el('div', { class: 'nav-row' }, el('a', { class: cls + (page && page.id === p.id ? ' active' : ''), href: pageUrl(p) }, p.title)), it, parentId);
+        return dragRow(el('div', { class: 'nav-row' }, el('a', { class: cls + (page && page.id === p.id ? ' active' : '') + (p.options.private ? ' is-private' : ''), href: pageUrl(p), title: p.options.private ? t('Hidden from visitors') : null }, p.title)), it, parentId);
       }
       const sec = it.sec;
       const active = (route.table && route.table.id === sec.id) || (route.entry && route.entry.sec.id === sec.id);
-      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : ''), href: secUrl(sec) }, sec.name));
+      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : '') + (sec.config.private ? ' is-private' : ''), href: secUrl(sec), title: sec.config.private ? t('Hidden from visitors') : null }, sec.name));
       return dragRow(row, it, parentId);
     };
     for (const it of itemsIn(null)) {
@@ -664,7 +664,9 @@
       );
     }
     const article = el('article', { class: 'markdown', html });
-    inner.append(head, article);
+    inner.append(head);
+    if (page.options.private) inner.append(el('p', { class: 'notice' }, t('This page is hidden from visitors. Only admins can see it.')));
+    inner.append(article);
     if (page.updated_by) inner.append(lastEdited(page.updated_by, page.updated_at));
 
     const { out } = linkIndex();
@@ -969,6 +971,7 @@
       '-',
       { text: t('Table of contents'), check: p.options.toc !== false, run: () => setOpt('toc', p.options.toc === false) },
       { text: t('Show "Links here"'), check: !!p.options.backlinks, run: () => setOpt('backlinks', !p.options.backlinks) },
+      ...(p.is_home ? [] : ['-', { text: t('Hidden from visitors'), check: !!p.options.private, run: () => setOpt('private', !p.options.private) }]),
     ];
     if (!p.is_home) {
       items.push(
@@ -1670,6 +1673,7 @@
     if (admin) tools.append(el('button', { class: 'btn', type: 'button', onclick: () => tableSettings(sec) }, svg(ICON.edit, 'width="15" height="15"'), cfg.calendar ? t('Edit calendar') : t('Edit table')));
     head.append(tools);
     inner.append(head);
+    if (cfg.private) inner.append(el('p', { class: 'notice' }, t('This page is hidden from visitors. Only admins can see it.')));
     if (cfg.intro) inner.append(el('div', { class: 'markdown table-intro', html: renderMarkdown(cfg.intro).html }));
   }
 
@@ -2162,7 +2166,8 @@
     const search = el('input', { value: cfg.search_placeholder || '', placeholder: t('Search…') });
     const form = el('form', { class: 'ts' });
     form.append(el('h3', {}, cfg.calendar ? t('Edit calendar') : t('Edit table')));
-    form.append(field(t('Name'), name), field(t('Button text'), button, cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : ''));
+    const priv = el('input', { type: 'checkbox', checked: !!cfg.private });
+    form.append(field(t('Name'), name), el('label', { class: 'ts-check' }, priv, t('Hidden from visitors (only admins see it)')), field(t('Button text'), button, cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : ''));
     if (cfg.sheet) {
       form.append(field(t('Search box text'), search));
       form.append(
@@ -2250,6 +2255,7 @@
       err.textContent = '';
       try {
         cfg.add_label = button.value.trim();
+        cfg.private = priv.checked;
         if (form._collect) form._collect(cfg);
         await api('sections/' + sec.id, { method: 'PATCH', body: { name: name.value.trim() || sec.name, config: cfg } });
         tableState[sec.id] = { ...(tableState[sec.id] || {}), group: 0 };

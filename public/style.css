@@ -570,3 +570,9 @@ table.data th.col-title { white-space: nowrap; }
 .ts .actions .btn.danger { border-color: transparent; }
 @media (max-width: 640px) { .ts .ts-row { grid-template-columns: 1fr 1fr 40px 40px 40px; } .ts .ts-move { display: none; } }
 .ts input[type=checkbox] { accent-color: var(--accent); }
+
+/* Menu items hidden from visitors (admins only see them) */
+.left a.is-private { opacity: .5; }
+.left a.is-private::after { content: ' · hidden'; font-size: .8em; color: var(--text-faint); }
+.ts .ts-check { display: flex; align-items: center; gap: 8px; margin: -4px 0 14px; font-size: 14px; cursor: pointer; }
+.ts .ts-check input { width: 16px; height: 16px; margin: 0; }

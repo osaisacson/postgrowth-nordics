@@ -566,6 +566,7 @@ function cleanConfig(c) {
     search_placeholder: String(c.search_placeholder || '').slice(0, 80),
     layout: c.layout === 'list' ? 'list' : 'table',
     ...(c.hide_headers ? { hide_headers: true } : {}),
+    ...(c.private ? { private: true } : {}),
     ...(c.sheet && gidFrom('#gid=' + (c.sheet.gid || '')) ? { sheet: { gid: String(c.sheet.gid) } } : {}),
     ...(c.calendar ? { calendar: true } : {}),
   };
