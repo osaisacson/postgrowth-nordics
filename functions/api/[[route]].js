@@ -161,6 +161,7 @@ async function adminRoutes({ parts, method, me, db, body, settings, t }) {
         visitor_password: settings.visitor_password || '',
         tagline: settings.tagline || '',
         footer: settings.footer || '',
+        map_title: settings.map_title || '',
       });
     if (method === 'PATCH') {
       const sets = [];
@@ -171,7 +172,7 @@ async function adminRoutes({ parts, method, me, db, body, settings, t }) {
         if (body.google_sheet.trim() && !id) return json({ error: t('That does not look like a Google Sheet link.') }, 400);
         sets.push(['google_sheet', id ? `https://docs.google.com/spreadsheets/d/${id}/edit` : '']);
       }
-      for (const k of ['tagline', 'footer', 'visitor_password']) if (typeof body[k] === 'string') sets.push([k, body[k].trim().slice(0, 2000)]);
+      for (const k of ['tagline', 'footer', 'visitor_password', 'map_title']) if (typeof body[k] === 'string') sets.push([k, body[k].trim().slice(0, 2000)]);
       await putSettings(db, sets);
       return json({ ok: true });
     }
@@ -567,6 +568,7 @@ function cleanConfig(c) {
     layout: c.layout === 'list' ? 'list' : 'table',
     ...(c.hide_headers ? { hide_headers: true } : {}),
     ...(c.private ? { private: true } : {}),
+    ...(c.unlisted ? { unlisted: true } : {}),
     ...(c.sheet && gidFrom('#gid=' + (c.sheet.gid || '')) ? { sheet: { gid: String(c.sheet.gid) } } : {}),
     ...(c.calendar ? { calendar: true } : {}),
   };

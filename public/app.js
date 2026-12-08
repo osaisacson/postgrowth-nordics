@@ -448,7 +448,7 @@
       return renderLogin();
     }
     const page = route.page;
-    const heading = route.eventNew ? t('New event') : route.eventEdit ? route.eventEdit.title : route.map ? t('Full map') : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
+    const heading = route.eventNew ? t('New event') : route.eventEdit ? route.eventEdit.title : route.map ? mapTitle() : page ? (page.is_home ? null : page.title) : route.table ? route.table.name : route.entry ? route.entry.title : route.tag ? route.tag.value : null;
     document.title = heading ? `${heading} - ${S.site.title}` : S.site.title;
     const editing = page && S.editing === page.id && S.site.admin;
     const wide = !!(route.table || route.hub || route.map);
@@ -508,7 +508,7 @@
     // and admins drag items to reorder them or to move them into or out of a section.
     const itemsIn = (parentId) =>
       [
-        ...sections().filter((x) => (x.parent_id ?? null) === parentId).map((x) => ({ key: 's' + x.id, sort: x.sort, sec: x })),
+        ...sections().filter((x) => (x.parent_id ?? null) === parentId && (admin || !x.config.unlisted)).map((x) => ({ key: 's' + x.id, sort: x.sort, sec: x })),
         ...pages().filter((p) => (p.section_id ?? null) === parentId && !p.is_home).map((p) => ({ key: 'p' + p.id, sort: p.sort, page: p })),
       ].sort((x, y) => x.sort - y.sort || (x.sec ? 0 : 1) - (y.sec ? 0 : 1) || parseInt(x.key.slice(1), 10) - parseInt(y.key.slice(1), 10));
     const isFolder = (it) => it.sec && it.sec.kind !== 'table';
@@ -584,7 +584,7 @@
       }
       const sec = it.sec;
       const active = (route.table && route.table.id === sec.id) || (route.entry && route.entry.sec.id === sec.id);
-      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : '') + (sec.config.private ? ' is-private' : ''), href: secUrl(sec), title: sec.config.private ? t('Hidden from visitors') : null }, sec.name));
+      const row = el('div', { class: 'nav-row' }, el('a', { class: cls + (active ? ' active' : '') + (sec.config.private || sec.config.unlisted ? ' is-private' : ''), href: secUrl(sec), title: sec.config.private ? t('Hidden from visitors') : sec.config.unlisted ? t('Not in the menu for visitors') : null }, sec.name));
       return dragRow(row, it, parentId);
     };
     for (const it of itemsIn(null)) {
@@ -623,7 +623,8 @@
       nav.append(box);
     }
     if (admin) nav.append(addRow(null));
-    nav.append(el('div', { class: 'nav-section nav-extra' }, el('div', { class: 'nav-row' }, el('a', { class: 'nav-table' + (route.map ? ' active' : ''), href: '/map' }, t('Full map')))));
+    // The map comes last in the menu; admins can rename it in Settings.
+    nav.append(el('div', { class: 'nav-section' }, el('div', { class: 'nav-row' }, el('a', { class: 'nav-table' + (route.map ? ' active' : ''), href: '/map' }, mapTitle()))));
     left.append(nav);
 
     if (admin) {
@@ -1011,6 +1012,8 @@
     render();
   }
 
+  const mapTitle = () => (S.site.settings && S.site.settings.map_title) || t('Full map');
+
   async function siteSettings() {
     let s;
     try {
@@ -1024,11 +1027,12 @@
     const lang = el('select', {}, el('option', { value: 'en' }, 'English'), el('option', { value: 'sv' }, 'Svenska'));
     lang.value = s.language || 'en';
     const gate = el('input', { value: s.visitor_password || '', autocomplete: 'off' });
+    const mapName = el('input', { value: s.map_title || '', placeholder: t('Full map') });
     const gsheet = el('input', { value: s.google_sheet || '', placeholder: 'https://docs.google.com/spreadsheets/d/…', autocomplete: 'off' });
     const err = el('div', { class: 'err' });
 
     const save = async () => {
-      await api('settings', { method: 'PATCH', body: { site_title: title.value, language: lang.value, google_sheet: gsheet.value, visitor_password: gate.value } });
+      await api('settings', { method: 'PATCH', body: { site_title: title.value, language: lang.value, google_sheet: gsheet.value, visitor_password: gate.value, map_title: mapName.value } });
       await reload();
     };
     const form = el(
@@ -1049,6 +1053,7 @@
       },
       el('h3', {}, t('Settings')),
       field(t('Site name'), title, t('Shown at the top of the menu and in the browser tab.')),
+      field(t('Map name'), mapName, t('The name of the map in the menu, at the bottom.')),
       field(t('Language'), lang, t('The language of menus and buttons. Your own texts are not translated.')),
       field(t('Google Sheet'), gsheet, t('The open Google Sheet that holds the tables, one tab per table. Share it as "Anyone with the link can edit" so people can add themselves.')),
       field(t('Visitor password'), gate, t('Leave empty for a public site. If set, visitors must type it once before they can see anything.')),
@@ -1601,7 +1606,7 @@
   // ---------- the full map page (/map)
   function renderMap(inner) {
     inner.append(
-      el('h1', { class: 'page-title' }, t('Full map')),
+      el('h1', { class: 'page-title' }, mapTitle()),
       el('p', { class: 'lead' }, t('Everything in the network and how it connects. Drag to move, scroll or pinch to zoom, click to open.'))
     );
     const lenses = mapLenses();
@@ -2167,8 +2172,9 @@
     const search = el('input', { value: cfg.search_placeholder || '', placeholder: t('Search…') });
     const form = el('form', { class: 'ts' });
     form.append(el('h3', {}, cfg.calendar ? t('Edit calendar') : t('Edit table')));
-    const priv = el('input', { type: 'checkbox', checked: !!cfg.private });
-    form.append(field(t('Name'), name), el('label', { class: 'ts-check' }, priv, t('Hidden from visitors (only admins see it)')), field(t('Button text'), button, cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : ''));
+    const priv = el('select', {}, el('option', { value: 'menu' }, t('In the menu')), el('option', { value: 'unlisted' }, t('Not in the menu, but on the map and its row pages')), el('option', { value: 'private' }, t('Hidden from visitors (only admins see it)')));
+    priv.value = cfg.private ? 'private' : cfg.unlisted ? 'unlisted' : 'menu';
+    form.append(field(t('Name'), name), field(t('Visitors'), priv), field(t('Button text'), button, cfg.sheet ? t('The button opens the table’s tab in the Google Sheet, where people add and edit rows.') : ''));
     if (cfg.sheet) {
       form.append(field(t('Search box text'), search));
       form.append(
@@ -2256,7 +2262,8 @@
       err.textContent = '';
       try {
         cfg.add_label = button.value.trim();
-        cfg.private = priv.checked;
+        cfg.private = priv.value === 'private';
+        cfg.unlisted = priv.value === 'unlisted';
         if (form._collect) form._collect(cfg);
         await api('sections/' + sec.id, { method: 'PATCH', body: { name: name.value.trim() || sec.name, config: cfg } });
         tableState[sec.id] = { ...(tableState[sec.id] || {}), group: 0 };

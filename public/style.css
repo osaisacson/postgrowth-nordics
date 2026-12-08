@@ -424,9 +424,6 @@ th:hover .col-caret, .col-caret:focus-visible { opacity: 1; }
 .nav-table:hover { background: none; color: var(--accent); }
 .nav-table.active { background: none; color: var(--accent); }
 .nav-section { margin-bottom: 0; }
-.nav-extra { margin-top: 18px; }
-.nav-extra .nav-table { font-size: .9rem; color: var(--text-muted); }
-.nav-extra .nav-table.active { color: var(--accent); }
 .lead { color: var(--text-muted); margin: -12px 0 16px; }
 .map-switch { margin: 0 0 12px; }
 .map-card { height: calc(100vh - 260px); min-height: 420px; }
