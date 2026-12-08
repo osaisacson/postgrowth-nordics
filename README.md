@@ -13,6 +13,15 @@ The site is a clean, searchable view of that sheet. It runs on Cloudflare's **fr
 
 This is the site behind postgrowthnordics.org. Copy it for your own group.
 
+## Logging in as admin
+
+Add **/admin** to the site's address, for example **https://postgrowthnordics.org/admin**, and log in with your email and password. There is no login link on the site itself, so bookmark that address.
+
+Once logged in you stay logged in for 30 days on that browser, and you see the admin controls on the site itself: **Edit** on pages, **Edit table** on tables, the **+** at the end of the menu, and **Admins**, **Recently deleted**, **Settings** and **Log out** at the bottom of the menu.
+
+- **New admins** are added by an existing admin under **Admins**, with a name, email and password. Send the password to the new admin yourself; they can change it under Admins once logged in.
+- **Forgot your password?** The site does not send email, so ask another admin to set a new one under Admins → Set password.
+
 ---
 
 ## Before you start
